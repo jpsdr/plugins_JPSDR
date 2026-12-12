@@ -6802,6 +6802,9 @@ static void Convert_Test_YUY2(const MT_Data_Info_AutoYUY2 &mt_data_inf,const uin
 AutoYUY2::AutoYUY2(PClip _child, int _threshold, int _mode,  int _output, uint8_t _threads,bool _sleep, bool negativePrefetch,IScriptEnvironment* env) :
 	GenericVideoFilter(_child), threshold(_threshold), mode(_mode), output(_output), threads(_threads),sleep(_sleep)
 {
+	if (vi.IsFloat16())
+		env->ThrowError("AutoYUY2: FLOAT16 is not supported.");	
+
 	bool ok;
 
 	for (int16_t j=0; j<MAX_MT_THREADS; j++)
