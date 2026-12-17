@@ -45,17 +45,23 @@
 #endif
 
 
+// Intrinsics base header + really required extension headers
+#if defined(_MSC_VER)
 #include <intrin.h> // MSVC
+#else 
+#include <x86intrin.h> // GCC/MinGW/Clang/LLVM
+#endif
 
 #include <vector>
 #include <cstdint>
-#include "./resample_functions.h"
 #include <cassert>
 #include <type_traits>
 #include <algorithm>
 
-#include "./avs/minmax.h"
 #include "./avisynth.h"
+#include "./avs/minmax.h"
+#include "./avs/config.h"
+#include "./avs/types.h"
 #include "./resample_functions.h"
 
 #if !defined(__FMA__)
@@ -747,7 +753,7 @@ void resizer_h_avx2_generic_float(BYTE* dst8, const BYTE* src8, int dst_pitch, i
 // On 32-bit fewer YMM registers are available, 2x16 kernel causes register pressure issues.
 // 10% performance loss on x86-32 with 2x16 kernel.
 
-static void resize_v_avx2_planar_uint8_pix16(BYTE* __restrict dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2)
+static void resize_v_avx2_planar_uint8_pix16(BYTE* __restrict dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2)
 {
 	AVS_UNUSED(bits_per_pixel);
 
@@ -764,11 +770,11 @@ static void resize_v_avx2_planar_uint8_pix16(BYTE* __restrict dst8, const BYTE* 
 
 	const int kernel_size = program->filter_size_real; // not the aligned
 	const int kernel_size_mod2 = (kernel_size / 2) * 2;
+	const int src_pitch2 = 2*src_pitch;
 
 	for (int y = MinY; y < MaxY; y++)
 	{
-		int offset = program->pixel_offset[y];
-		const BYTE* __restrict src_ptr = src8 + pitch_table[offset];
+		const BYTE* __restrict src_ptr = src8 + program->pixel_offset[y]*src_pitch;
 
 		// 16 byte 16 pixel
 		// no need wmod16, alignment is safe at least 32
@@ -794,7 +800,7 @@ static void resize_v_avx2_planar_uint8_pix16(BYTE* __restrict dst8, const BYTE* 
 
 				result_single_lo = _mm256_add_epi32(result_single_lo, _mm256_madd_epi16(src_lo, coeff)); // a*b + c
 				result_single_hi = _mm256_add_epi32(result_single_hi, _mm256_madd_epi16(src_hi, coeff)); // a*b + c
-				src2_ptr += 2 * src_pitch;
+				src2_ptr += src_pitch2;
 			}
 
 			// Process the last odd row if needed
@@ -835,7 +841,7 @@ static void resize_v_avx2_planar_uint8_pix16(BYTE* __restrict dst8, const BYTE* 
 	}
 }
 
-static void resize_v_avx2_planar_uint8_pix32(BYTE* __restrict dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2)
+static void resize_v_avx2_planar_uint8_pix32(BYTE* __restrict dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2)
 {
 	AVS_UNUSED(bits_per_pixel);
 
@@ -855,8 +861,7 @@ static void resize_v_avx2_planar_uint8_pix32(BYTE* __restrict dst8, const BYTE* 
 
     for (int y = MinY; y < MaxY; y++)
 	{
-        int offset = program->pixel_offset[y];
-        const BYTE* __restrict src_ptr = src8 + pitch_table[offset];
+        const BYTE* __restrict src_ptr = src8 + src_pitch*program->pixel_offset[y];
 
         // 32 byte 32 pixel
         // alignment is safe till 64
@@ -970,24 +975,24 @@ static void resize_v_avx2_planar_uint8_pix32(BYTE* __restrict dst8, const BYTE* 
 
 #if defined(X86_64)
 static void resize_v_avx2_planar_impl(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel,
-	int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2)
+	int MinY, int MaxY, const uint8_t range, const bool mode_YUY2)
 {
-  resize_v_avx2_planar_uint8_pix32(dst8, src8, dst_pitch, src_pitch, program, width, bits_per_pixel, MinY, MaxY, pitch_table, range, mode_YUY2);
+  resize_v_avx2_planar_uint8_pix32(dst8, src8, dst_pitch, src_pitch, program, width, bits_per_pixel, MinY, MaxY, range, mode_YUY2);
 }
 #elif defined(X86_32)
 static void resize_v_avx2_planar_impl(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel,
-	int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2)
+	int MinY, int MaxY, const uint8_t range, const bool mode_YUY2)
 {
-  resize_v_avx2_planar_uint8_pix16(dst8, src8, dst_pitch, src_pitch, program, width, bits_per_pixel, MinY, MaxY, pitch_table, range, mode_YUY2);
+  resize_v_avx2_planar_uint8_pix16(dst8, src8, dst_pitch, src_pitch, program, width, bits_per_pixel, MinY, MaxY, range, mode_YUY2);
 }
 #else
 #error Unsupported target for resize_v_avx2_planar_uint8_t
 #endif
 
 void resize_v_avx2_planar_uint8_t(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel,
-	int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2)
+	int MinY, int MaxY, const uint8_t range, const bool mode_YUY2)
 {
-  resize_v_avx2_planar_impl(dst8, src8, dst_pitch, src_pitch, program, width, bits_per_pixel, MinY, MaxY, pitch_table, range, mode_YUY2);
+  resize_v_avx2_planar_impl(dst8, src8, dst_pitch, src_pitch, program, width, bits_per_pixel, MinY, MaxY, range, mode_YUY2);
 }
 
 
@@ -996,7 +1001,7 @@ template<bool lessthan16bit>
 __attribute__((__target__("avx2,fma")))
 #endif
 void resize_v_avx2_planar_uint16_t(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel,
-	int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2)
+	int MinY, int MaxY, const uint8_t range, const bool mode_YUY2)
 {
   AVS_UNUSED(mode_YUY2);
 
@@ -1015,6 +1020,7 @@ void resize_v_avx2_planar_uint16_t(BYTE* dst8, const BYTE* src8, int dst_pitch, 
   uint16_t* __restrict dst = (uint16_t* __restrict)dst8;
   dst_pitch = dst_pitch / sizeof(uint16_t);
   src_pitch = src_pitch / sizeof(uint16_t);
+  const int src_pitch2 = 2*src_pitch;
 
   const int kernel_size = program->filter_size_real; // not the aligned
   const int kernel_size_mod2 = (kernel_size / 2) * 2;
@@ -1028,8 +1034,7 @@ void resize_v_avx2_planar_uint16_t(BYTE* dst8, const BYTE* src8, int dst_pitch, 
 
   for (int y = MinY; y < MaxY; y++)
   {
-    int offset = program->pixel_offset[y];
-    const uint16_t* src_ptr = src + pitch_table[offset];
+    const uint16_t* src_ptr = src + program->pixel_offset[y]*src_pitch;
 
     // 32 byte 16 word
     // no need wmod16, alignment is safe at least 32
@@ -1062,7 +1067,7 @@ void resize_v_avx2_planar_uint16_t(BYTE* dst8, const BYTE* src8, int dst_pitch, 
         result_single_lo = _mm256_add_epi32(result_single_lo, _mm256_madd_epi16(src_lo, coeff)); // a*b + c
         result_single_hi = _mm256_add_epi32(result_single_hi, _mm256_madd_epi16(src_hi, coeff)); // a*b + c
 
-        src2_ptr += 2 * src_pitch;
+        src2_ptr += src_pitch2;
       }
 
       // Process the last odd row if needed
@@ -1111,7 +1116,7 @@ void resize_v_avx2_planar_uint16_t(BYTE* dst8, const BYTE* src8, int dst_pitch, 
 #if defined(__clang__)
 __attribute__((__target__("fma,avx2")))
 #endif
-void resize_v_avx2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2)
+void resize_v_avx2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2)
 {
   AVS_UNUSED(bits_per_pixel);
   AVS_UNUSED(range);
@@ -1124,6 +1129,7 @@ void resize_v_avx2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int
   float* __restrict dst = (float*)dst8;
   dst_pitch = dst_pitch / sizeof(float);
   src_pitch = src_pitch / sizeof(float);
+  const int src_pitch2 = 2*src_pitch;
 
   const int kernel_size = program->filter_size_real; // not the aligned
   const int kernel_size_mod2 = (kernel_size / 2) * 2; // Process pairs of rows for better efficiency
@@ -1131,8 +1137,7 @@ void resize_v_avx2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int
 
   for (int y = MinY; y < MaxY; y++)
   {
-    int offset = program->pixel_offset[y];
-    const float* src_ptr = src + pitch_table[offset];
+    const float* src_ptr = src + program->pixel_offset[y]*src_pitch;
 
     // 32 byte 8 floats (AVX2 register holds 8 floats)
     // no need for wmod8, alignment is safe 32 bytes at least
@@ -1157,7 +1162,7 @@ void resize_v_avx2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int
         result_single = _mm256_fmadd_ps(src_even, coeff_even, result_single);
         result_single_2 = _mm256_fmadd_ps(src_odd, coeff_odd, result_single_2);
 
-        src2_ptr += 2 * src_pitch;
+        src2_ptr += src_pitch2;
       }
 
       result_single = _mm256_add_ps(result_single, result_single_2);
@@ -1178,22 +1183,56 @@ void resize_v_avx2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int
 }
 
 // Memory-transfer optimized version of resize_v_avx2_planar_float
-#if defined(__clang__)
-__attribute__((__target__("fma,avx2")))
+// Vertical float resizer, the sample types by loader / storer classes (as in convert_float16_avx2.cpp): 32 bit
+// float, or 16 bit float widened in registers (F16C) and rounded once at the store (round to nearest even, the
+// same as ConvertBits(16.0) of the 32 bit float result). The arithmetic is the same for every pair.
+// AVX2 CPUs have F16C; gcc/clang -mavx2 does not enable it: the half members carry the target.
+#if defined(__GNUC__) || defined(__clang__)
+#define AVS_TARGET_F16C_RS __attribute__((target("f16c")))
+#else
+#define AVS_TARGET_F16C_RS
 #endif
-void resize_v_avx2_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2)
+namespace {
+struct VLoadFloat {
+  typedef float pixel_t;
+  static AVS_FORCEINLINE __m256 load(const float* p) { return _mm256_load_ps(p); } // source rows aligned
+};
+struct VLoadHalf {
+  typedef uint16_t pixel_t;
+  AVS_TARGET_F16C_RS static AVS_FORCEINLINE __m256 load(const uint16_t* p) {
+    return _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
+  }
+};
+struct VStoreFloat {
+  typedef float pixel_t;
+  static AVS_FORCEINLINE void store(float* p, __m256 v) { _mm256_stream_ps(p, v); }
+};
+struct VStoreHalf {
+  typedef uint16_t pixel_t;
+  AVS_TARGET_F16C_RS static AVS_FORCEINLINE void store(uint16_t* p, __m256 v) {
+    _mm_stream_si128(reinterpret_cast<__m128i*>(p), _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT));
+  }
+};
+} // namespace
+
+
+template<typename Loader, typename Storer>
+#if defined(__clang__)
+__attribute__((__target__("fma,avx2,f16c")))
+#endif
+static void resize_v_avx2_planar_float_w_sr_t(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int MinY, int MaxY)
 {
-  AVS_UNUSED(bits_per_pixel);
-  AVS_UNUSED(range);
-  AVS_UNUSED(mode_YUY2);
+  typedef typename Loader::pixel_t src_t;
+  typedef typename Storer::pixel_t dst_t;
 
   const int filter_size = program->filter_size;
   const float* __restrict current_coeff = program->pixel_coefficient_float + filter_size*MinY;
 
-  const float* src = (const float*)src8;
-  float* __restrict dst = (float*)dst8;
-  dst_pitch = dst_pitch / sizeof(float);
-  src_pitch = src_pitch / sizeof(float);
+  const src_t* src = (const src_t*)src8;
+  dst_t* __restrict dst = (dst_t*)dst8;
+  dst_pitch = dst_pitch / sizeof(dst_t);
+  src_pitch = src_pitch / sizeof(src_t);
+  const int src_pitch2 = 2*src_pitch;
 
   const int kernel_size = program->filter_size_real; // not the aligned
   const int kernel_size_mod2 = (kernel_size / 2) * 2; // Process pairs of rows for better efficiency
@@ -1203,8 +1242,7 @@ void resize_v_avx2_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch
 
   for (int y = MinY; y < MaxY; y++)
   {
-    int offset = program->pixel_offset[y];
-    const float* src_ptr = src + pitch_table[offset];
+    const src_t* src_ptr = src + program->pixel_offset[y]*src_pitch;
     // Part #1: process 32 floats at a time
     // Optimize for memory throughput: process 32 floats (4x256bit) in parallel
     // Process by 4x 256bit (8 x 8 floats) to make memory read/write linear streams
@@ -1216,18 +1254,17 @@ void resize_v_avx2_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch
       __m256 result_3 = _mm256_setzero_ps();
       __m256 result_4 = _mm256_setzero_ps();
 
-      const float* __restrict src2_ptr = src_ptr + x; // __restrict here
+      const src_t* __restrict src2_ptr = src_ptr + x; // __restrict here
       // single coeffs/cycle, but 32 floats processed in parallel
       for (int i = 0; i < kernel_size; i++)
 	  {
         // coefs are equal for all H-samples
         __m256 coeff = _mm256_set1_ps(current_coeff[i]);
 
-        // source always aligned in V-resizers
-        __m256 src_1 = _mm256_load_ps(src2_ptr);
-        __m256 src_2 = _mm256_load_ps(src2_ptr + 8);
-        __m256 src_3 = _mm256_load_ps(src2_ptr + 16);
-        __m256 src_4 = _mm256_load_ps(src2_ptr + 24);
+        __m256 src_1 = Loader::load(src2_ptr);
+        __m256 src_2 = Loader::load(src2_ptr + 8);
+        __m256 src_3 = Loader::load(src2_ptr + 16);
+        __m256 src_4 = Loader::load(src2_ptr + 24);
 
         result_1 = _mm256_fmadd_ps(src_1, coeff, result_1);
         result_2 = _mm256_fmadd_ps(src_2, coeff, result_2);
@@ -1238,10 +1275,10 @@ void resize_v_avx2_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch
       }
       // here we use stream instead of store; in multithreading stream is better;
       // consider two templated versions if needed depending on actual MT usage
-      _mm256_stream_ps(dst + x, result_1);
-      _mm256_stream_ps(dst + x + 8, result_2);
-      _mm256_stream_ps(dst + x + 16, result_3);
-      _mm256_stream_ps(dst + x + 24, result_4);
+      Storer::store(dst + x, result_1);
+      Storer::store(dst + x + 8, result_2);
+      Storer::store(dst + x + 16, result_3);
+      Storer::store(dst + x + 24, result_4);
     } // width_mod32
 
     // Part #2: process remaining. 32 byte 8 floats (AVX2 register holds 8 floats)
@@ -1253,7 +1290,7 @@ void resize_v_avx2_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch
       __m256 result_single = _mm256_setzero_ps();
       __m256 result_single_2 = _mm256_setzero_ps();
 
-      const float* __restrict src2_ptr = src_ptr + x; // __restrict here
+      const src_t* __restrict src2_ptr = src_ptr + x; // __restrict here
 
       // Process pairs of rows for better efficiency (2 coeffs/cycle)
       // two result variables for potential parallel operation
@@ -1263,13 +1300,13 @@ void resize_v_avx2_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch
         __m256 coeff_even = _mm256_set1_ps(current_coeff[i]);
         __m256 coeff_odd = _mm256_set1_ps(current_coeff[i + 1]);
 
-        __m256 src_even = _mm256_load_ps(src2_ptr);
-        __m256 src_odd = _mm256_load_ps(src2_ptr + src_pitch);
+        __m256 src_even = Loader::load(src2_ptr);
+        __m256 src_odd = Loader::load(src2_ptr + src_pitch);
 
         result_single = _mm256_fmadd_ps(src_even, coeff_even, result_single);
         result_single_2 = _mm256_fmadd_ps(src_odd, coeff_odd, result_single_2);
 
-        src2_ptr += 2 * src_pitch;
+        src2_ptr += src_pitch2;
       }
 
       result_single = _mm256_add_ps(result_single, result_single_2);
@@ -1278,17 +1315,37 @@ void resize_v_avx2_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch
       if (notMod2)
 	  {
         __m256 coeff = _mm256_set1_ps(current_coeff[i]);
-        __m256 src_val = _mm256_load_ps(src2_ptr);
+        __m256 src_val = Loader::load(src2_ptr);
         result_single = _mm256_fmadd_ps(src_val, coeff, result_single);
       }
 
-      _mm256_stream_ps(dst + x, result_single);
+      Storer::store(dst + x, result_single);
     }
+
     dst += dst_pitch;
     current_coeff += filter_size;
   }
 }
 
+
+void resize_v_avx2_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2)
+{
+  AVS_UNUSED(bits_per_pixel);
+  AVS_UNUSED(range);
+  AVS_UNUSED(mode_YUY2);
+  resize_v_avx2_planar_float_w_sr_t<VLoadFloat, VStoreFloat>(dst8,src8,dst_pitch,src_pitch,program,width,MinY,MaxY);
+}
+
+// 16 bit float in and/or out (needs F16C)
+template<bool half_in, bool half_out>
+void resize_v_avx2_planar_float16_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY,const uint8_t range,const bool mode_YUY2)
+{
+  AVS_UNUSED(bits_per_pixel);
+  AVS_UNUSED(range);
+  AVS_UNUSED(mode_YUY2);
+  resize_v_avx2_planar_float_w_sr_t<std::conditional_t<half_in, VLoadHalf, VLoadFloat>, std::conditional_t<half_out, VStoreHalf, VStoreFloat>>(
+    dst8,src8,dst_pitch,src_pitch,program,width,MinY,MaxY);
+}
 
 // Helper for horizontal resampling 32 bit float
 // Safe dual lane partial load with AVX
@@ -2886,9 +2943,12 @@ template void resize_h_planar_float_avx2_gather_permutex_vstripe_ks4<3>(BYTE* ds
 
 // ====================================================================
 
-template void resize_v_avx2_planar_uint16_t<false>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2);
+template void resize_v_avx2_planar_uint16_t<false>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2);
 // avx2 10-14bit
-template void resize_v_avx2_planar_uint16_t<true>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2);
+template void resize_v_avx2_planar_uint16_t<true>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2);
 
+template void resize_v_avx2_planar_float16_w_sr<true, true>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2);
+template void resize_v_avx2_planar_float16_w_sr<true, false>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2);
+template void resize_v_avx2_planar_float16_w_sr<false, true>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2);
 
 #endif

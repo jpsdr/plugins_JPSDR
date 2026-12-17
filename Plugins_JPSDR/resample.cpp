@@ -32,6 +32,7 @@
 // which is not derived from or based on Avisynth, such as 3rd-party filters,
 // import and export plugins, or graphical user interfaces.
 
+#include "./avs/minmax.h"
 #include "./resample.h"
 
 #define myfree(ptr) if (ptr!=nullptr) { free(ptr); ptr=nullptr;}
@@ -61,13 +62,17 @@
   #define JPSDR_CONSTEXPR
 #endif
 
+#include "./float16.h"
+#include "./convert_float16.h"
 
 #ifdef AVX2_BUILD_POSSIBLE
 #include "./resample_avx2.h"
+#include "./convert_float16_avx2.h"
 #endif
 
 #ifdef AVX512_BUILD_POSSIBLE
 #include "./resample_avx512.h"
+#include "./convert_float16_avx512.h"
 #endif
 
 extern ThreadPoolInterface *poolInterface;
@@ -282,15 +287,16 @@ static void GetCenterShiftForResizers(double& center_pos_luma, double& center_po
  ***************************************/
 
 template<typename pixel_t>
-static void resize_v_planar_pointresize(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table,const uint8_t range,const bool mode_YUY2)
+static void resize_v_planar_pointresize(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2)
 {
   pixel_t *src0 = (pixel_t *)src8;
   pixel_t *dst0 = (pixel_t *)dst8;
+  src_pitch/=sizeof(pixel_t);
   dst_pitch/=sizeof(pixel_t);
 
   for (int y = MinY; y < MaxY; y++)
   {
-	const pixel_t *src_ptr = src0 + pitch_table[program->pixel_offset[y]];
+	const pixel_t *src_ptr = src0 + src_pitch*program->pixel_offset[y];
     
 	memcpy(dst0,src_ptr,width*sizeof(pixel_t));
 
@@ -299,7 +305,7 @@ static void resize_v_planar_pointresize(BYTE* dst8, const BYTE* src8, int dst_pi
 }
 
 
-static void resize_v_c_planar_u8(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table,const uint8_t range,const bool mode_YUY2)
+static void resize_v_c_planar_u8(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2)
 {
   const int filter_size = program->filter_size;
   const int kernel_size = program->filter_size_real;
@@ -330,7 +336,7 @@ static void resize_v_c_planar_u8(BYTE* dst8, const BYTE* src8, int dst_pitch, in
 
     for (int y = MinY; y < MaxY; y++)
     {
-      const BYTE *src_ptr = src + pitch_table[program->pixel_offset[y]];
+      const BYTE *src_ptr = src + src_pitch1*program->pixel_offset[y];
 
       for (int x = 0; x < width; x++)
 	  {
@@ -367,7 +373,7 @@ static void resize_v_c_planar_u8(BYTE* dst8, const BYTE* src8, int dst_pitch, in
   {
     for (int y = MinY; y < MaxY; y++)
     {
-      const BYTE *src_ptr = src + pitch_table[program->pixel_offset[y]];
+      const BYTE *src_ptr = src + src_pitch1*program->pixel_offset[y];
 
       for (int x = 0; x < width; x++)
 	  {
@@ -404,7 +410,7 @@ static void resize_v_c_planar_u8(BYTE* dst8, const BYTE* src8, int dst_pitch, in
 
 
 template<bool lessthan16bit>
-static void resize_v_c_planar_u16(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table,const uint8_t range,const bool mode_YUY2)
+static void resize_v_c_planar_u16(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2)
 {
   const int filter_size = program->filter_size;
   const int kernel_size = program->filter_size_real;
@@ -436,7 +442,7 @@ static void resize_v_c_planar_u16(BYTE* dst8, const BYTE* src8, int dst_pitch, i
 
   for (int y = MinY; y < MaxY; y++)
   {
-    const uint16_t *src_ptr = src + pitch_table[program->pixel_offset[y]];
+    const uint16_t *src_ptr = src + src_pitch1*program->pixel_offset[y];
 
     for (int x = 0; x < width; x++)
 	{
@@ -497,7 +503,7 @@ static void resize_v_c_planar_u16(BYTE* dst8, const BYTE* src8, int dst_pitch, i
 }
 
 
-static void resize_v_c_planar_f(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table,const uint8_t range,const bool mode_YUY2)
+static void resize_v_c_planar_f(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2)
 {
   const int filter_size = program->filter_size;
   const int kernel_size = program->filter_size_real;
@@ -518,7 +524,7 @@ static void resize_v_c_planar_f(BYTE* dst8, const BYTE* src8, int dst_pitch, int
 
   for (int y = MinY; y < MaxY; y++)
   {
-    const float *src_ptr = src + pitch_table[program->pixel_offset[y]];
+    const float *src_ptr = src + src_pitch1*program->pixel_offset[y];
 
     for (int x = 0; x < width; x++)
 	{
@@ -550,16 +556,29 @@ static void resize_v_c_planar_f(BYTE* dst8, const BYTE* src8, int dst_pitch, int
 }
 
 
-__forceinline static void resize_v_create_pitch_table(int* table, int pitch, int height, uint8_t pixel_size)
+// Point resize (filter_size 1) between 16 bit float and 32 bit float: a row copy with the exact widening or the
+// rounding of ConvertBits (16 bit float to 16 bit float is resize_v_planar_pointresize<uint16_t>).
+template<bool half_in>
+static void resize_v_planar_pointresize_float16(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2)
 {
-  switch(pixel_size)
-  {
-	case 2 : pitch>>=1; break;
-	case 4 : pitch>>=2; break;
-	default : ;
-  }
-  for (int i=0; i<height; i++)
-    table[i]=i*pitch;
+	AVS_UNUSED(bits_per_pixel);
+	AVS_UNUSED(range);
+	AVS_UNUSED(mode_YUY2);
+
+	for (int y=MinY; y<MaxY; y++)
+	{
+		const BYTE *s=src8+(size_t)src_pitch*program->pixel_offset[y];
+
+		if JPSDR_CONSTEXPR (half_in)
+		{
+			convert_half_to_float_row_c(reinterpret_cast<const uint16_t*>(s), reinterpret_cast<float*>(dst8), width);
+		}
+		else
+		{
+			convert_float_to_half_row_c(reinterpret_cast<const float*>(s), reinterpret_cast<uint16_t*>(dst8), width);
+		}
+		dst8 += dst_pitch;
+	}
 }
 
 
@@ -828,6 +847,34 @@ static void resize_h_c_planar_f(BYTE* dst8, const BYTE* src8, int dst_pitch, int
 }		
 
 
+/***************************************
+****************************************/
+
+
+// 16 bit float in the resizers. float16_out: -1 keep the source format, 0 32 bit float target, 1 16 bit float
+// target (the first pass of a two-pass resize gives 32 bit float to the second, as the float32 wrap did; a 16 bit
+// float intermediate would round twice). The programs and the resizers work in 32 bit float.
+static void SetupFloat16(const VideoInfo &vi, int float16_out, bool &half_in, bool &half_out, uint8_t &pixelsize, uint8_t &bits_per_pixel, IScriptEnvironment *env)
+{
+  half_in = vi.IsFloat16();
+  half_out = float16_out < 0 ? half_in : float16_out == 1;
+  if (half_out && !half_in && !(vi.IsPlanar() && vi.BitsPerComponent() == 32))
+    env->ThrowError("ResizeMT: internal error, 16 bit float target needs a 16 or 32 bit float source");
+  if (half_in || half_out)
+  {
+    pixelsize = 4;
+    bits_per_pixel = 32;
+  }
+}
+
+static void SetFloat16OutputFormat(VideoInfo& vi, bool half_in, bool half_out)
+{
+  if (half_in == half_out) return;
+  vi.pixel_type = (vi.pixel_type & ~VideoInfo::CS_Sample_Bits_Mask) |
+    (half_out ? VideoInfo::CS_Sample_Bits_F16 : VideoInfo::CS_Sample_Bits_32);
+}
+
+
 /********************************************************************
 ***** Declare index of new filters for Avisynth's filter engine *****
 ********************************************************************/
@@ -835,7 +882,8 @@ static void resize_h_c_planar_f(BYTE* dst8, const BYTE* src8, int dst_pitch, int
 
 FilteredResizeH::FilteredResizeH( PClip _child, double subrange_left, double subrange_width,int target_width,
 	uint8_t _threads,bool _sleep,int range_mode,bool desample,int accuracy,bool negativePrefetch,
-	bool _avsp,bool preserve_center,ChromaLocation_e chroma_placement,ResamplingFunction* func,IScriptEnvironment* env )
+	bool _avsp,bool preserve_center,ChromaLocation_e chroma_placement,
+	ResamplingFunction* func,IScriptEnvironment* env, int float16_out)
   : GenericVideoFilter(_child),
   resampling_program_luma(nullptr), resampling_program_chroma(nullptr),
   threads(_threads),sleep(_sleep),
@@ -847,6 +895,8 @@ FilteredResizeH::FilteredResizeH( PClip _child, double subrange_left, double sub
   pixelsize = (uint8_t)vi.ComponentSize(); // AVS16
   grey = vi.IsY();
   bits_per_pixel = (uint8_t)vi.BitsPerComponent();
+  SetupFloat16(vi,float16_out,half_in,half_out,pixelsize,bits_per_pixel,env);
+  get_float16_row_functions(env->GetCPUFlags(),half_to_float_row,float_to_half_row);
   isRGBPfamily = vi.IsPlanarRGB() || vi.IsPlanarRGBA();
   isAlphaChannel = vi.IsYUVA() || vi.IsPlanarRGBA();
   mode_YUY2 = vi.IsYUY2();
@@ -917,6 +967,8 @@ FilteredResizeH::FilteredResizeH( PClip _child, double subrange_left, double sub
 		MT_Thread[i].f_process=0;
 		MT_Thread[i].thread_Id=(uint8_t)i;
 		MT_Thread[i].pFunc=ResampleH_MT;
+		
+		MT_Data[i].Buf=nullptr;
 	}
 
 	UserId=0;
@@ -1040,6 +1092,7 @@ FilteredResizeH::FilteredResizeH( PClip _child, double subrange_left, double sub
 
   // Change target video info size
   vi.width =SizeH;
+  SetFloat16OutputFormat(vi, half_in, half_out);
 }
 
 
@@ -1271,71 +1324,608 @@ uint8_t FilteredResizeH::CreateMTData(uint8_t max_threads,int32_t src_size_x,int
 
 void FilteredResizeH::ResamplerY_MT(MT_Data_Info_ResampleMT *MT_DataGF)
 {
-	resampler_h_luma(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
-		MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
-		bits_per_pixel,plane_range[0],mode_YUY2);
+	if (half_in || half_out)
+	{
+		BYTE *fsrc=MT_DataGF->Buf;
+
+		// Plane Y
+		BYTE *fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size1;
+		const int height=MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip1)
+		{
+			const int rows=min(MT_DataGF->fstrip1,height-y0);
+			int in_pitch=MT_DataGF->src_pitch1;
+			const BYTE *in=MT_DataGF->src1+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch1),MT_DataGF->src_Y_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch1;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst1+(size_t)y0*MT_DataGF->dst_pitch1;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch1 : MT_DataGF->dst_pitch1;
+
+			resampler_h_luma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,rows,
+				bits_per_pixel,plane_range[0],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch1),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst1+(size_t)(y0+y)*MT_DataGF->dst_pitch1),MT_DataGF->dst_Y_w);
+			}
+		}
+    }
+	else
+		resampler_h_luma(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
+			MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
+			bits_per_pixel,plane_range[0],mode_YUY2);
 }
 
 
 void FilteredResizeH::ResamplerYUV_MT(MT_Data_Info_ResampleMT *MT_DataGF)
 {
-	resampler_h_luma(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
-		MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
-		bits_per_pixel,plane_range[0],mode_YUY2);
-	resampler_h_chroma(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
-		MT_DataGF->resampling_program_chroma,MT_DataGF->dst_UV_w,MT_DataGF->dst_UV_h_max-MT_DataGF->dst_UV_h_min,
-		bits_per_pixel,plane_range[1],mode_YUY2);
-	resampler_h_chroma(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
-		MT_DataGF->resampling_program_chroma,MT_DataGF->dst_UV_w,MT_DataGF->dst_UV_h_max-MT_DataGF->dst_UV_h_min,
-		bits_per_pixel,plane_range[2],mode_YUY2);
+	if (half_in || half_out)
+	{
+		BYTE *fsrc=MT_DataGF->Buf;
+
+		// Plane Y
+		BYTE *fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size1;
+		int height=MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip1)
+		{
+			const int rows=min(MT_DataGF->fstrip1,height-y0);
+			int in_pitch=MT_DataGF->src_pitch1;
+			const BYTE *in=MT_DataGF->src1+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch1),MT_DataGF->src_Y_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch1;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst1+(size_t)y0*MT_DataGF->dst_pitch1;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch1 : MT_DataGF->dst_pitch1;
+
+			resampler_h_luma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,rows,
+				bits_per_pixel,plane_range[0],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch1),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst1+(size_t)(y0+y)*MT_DataGF->dst_pitch1),MT_DataGF->dst_Y_w);
+			}
+		}
+
+		// Plane U
+		fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size2;
+		height=MT_DataGF->dst_UV_h_max-MT_DataGF->dst_UV_h_min;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip2)
+		{
+			const int rows=min(MT_DataGF->fstrip2,height-y0);
+			int in_pitch=MT_DataGF->src_pitch2;
+			const BYTE *in=MT_DataGF->src2+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch2),MT_DataGF->src_UV_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch2;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst2+(size_t)y0*MT_DataGF->dst_pitch2;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch2 : MT_DataGF->dst_pitch2;
+
+			resampler_h_chroma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_chroma,MT_DataGF->dst_UV_w,rows,
+				bits_per_pixel,plane_range[1],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch2),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst2+(size_t)(y0+y)*MT_DataGF->dst_pitch2),MT_DataGF->dst_UV_w);
+			}
+		}
+
+		// Plane V
+		fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size3;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip3)
+		{
+			const int rows=min(MT_DataGF->fstrip3,height-y0);
+			int in_pitch=MT_DataGF->src_pitch3;
+			const BYTE *in=MT_DataGF->src3+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch3),MT_DataGF->src_UV_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch3;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst3+(size_t)y0*MT_DataGF->dst_pitch3;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch3 : MT_DataGF->dst_pitch3;
+
+			resampler_h_chroma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_chroma,MT_DataGF->dst_UV_w,rows,
+				bits_per_pixel,plane_range[2],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch3),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst3+(size_t)(y0+y)*MT_DataGF->dst_pitch3),MT_DataGF->dst_UV_w);
+			}
+		}
+	}
+	else
+	{
+		resampler_h_luma(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
+			MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
+			bits_per_pixel,plane_range[0],mode_YUY2);
+		resampler_h_chroma(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
+			MT_DataGF->resampling_program_chroma,MT_DataGF->dst_UV_w,MT_DataGF->dst_UV_h_max-MT_DataGF->dst_UV_h_min,
+			bits_per_pixel,plane_range[1],mode_YUY2);
+		resampler_h_chroma(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
+			MT_DataGF->resampling_program_chroma,MT_DataGF->dst_UV_w,MT_DataGF->dst_UV_h_max-MT_DataGF->dst_UV_h_min,
+			bits_per_pixel,plane_range[2],mode_YUY2);
+	}
 }
 
 
 void FilteredResizeH::ResamplerYUVA_MT(MT_Data_Info_ResampleMT *MT_DataGF)
 {
-	resampler_h_luma(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
-		MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
-		bits_per_pixel,plane_range[0],mode_YUY2);
-	resampler_h_chroma(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
-		MT_DataGF->resampling_program_chroma,MT_DataGF->dst_UV_w,MT_DataGF->dst_UV_h_max-MT_DataGF->dst_UV_h_min,
-		bits_per_pixel,plane_range[1],mode_YUY2);
-	resampler_h_chroma(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
-		MT_DataGF->resampling_program_chroma,MT_DataGF->dst_UV_w,MT_DataGF->dst_UV_h_max-MT_DataGF->dst_UV_h_min,
-		bits_per_pixel,plane_range[2],mode_YUY2);
-	resampler_h_luma(MT_DataGF->dst4,MT_DataGF->src4,MT_DataGF->dst_pitch4,MT_DataGF->src_pitch4,
-		MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
-		bits_per_pixel,plane_range[3],mode_YUY2);
+	if (half_in || half_out)
+	{
+		BYTE *fsrc=MT_DataGF->Buf;
+
+		// Plane Y
+		BYTE *fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size1;
+		int height=MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip1)
+		{
+			const int rows=min(MT_DataGF->fstrip1,height-y0);
+			int in_pitch=MT_DataGF->src_pitch1;
+			const BYTE *in=MT_DataGF->src1+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch1),MT_DataGF->src_Y_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch1;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst1+(size_t)y0*MT_DataGF->dst_pitch1;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch1 : MT_DataGF->dst_pitch1;
+
+			resampler_h_luma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,rows,
+				bits_per_pixel,plane_range[0],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch1),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst1+(size_t)(y0+y)*MT_DataGF->dst_pitch1),MT_DataGF->dst_Y_w);
+			}
+		}
+
+		// Plane A
+		fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size4;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip4)
+		{
+			const int rows=min(MT_DataGF->fstrip4,height-y0);
+			int in_pitch=MT_DataGF->src_pitch4;
+			const BYTE *in=MT_DataGF->src4+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch4),MT_DataGF->src_Y_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch4;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst4+(size_t)y0*MT_DataGF->dst_pitch4;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch4 : MT_DataGF->dst_pitch4;
+
+			resampler_h_luma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,rows,
+				bits_per_pixel,plane_range[1],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch4),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst4+(size_t)(y0+y)*MT_DataGF->dst_pitch4),MT_DataGF->dst_Y_w);
+			}
+		}
+
+		// Plane U
+		fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size2;
+		height=MT_DataGF->dst_UV_h_max-MT_DataGF->dst_UV_h_min;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip2)
+		{
+			const int rows=min(MT_DataGF->fstrip2,height-y0);
+			int in_pitch=MT_DataGF->src_pitch2;
+			const BYTE *in=MT_DataGF->src2+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch2),MT_DataGF->src_UV_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch2;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst2+(size_t)y0*MT_DataGF->dst_pitch2;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch2 : MT_DataGF->dst_pitch2;
+
+			resampler_h_chroma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_chroma,MT_DataGF->dst_UV_w,rows,
+				bits_per_pixel,plane_range[2],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch2),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst2+(size_t)(y0+y)*MT_DataGF->dst_pitch2),MT_DataGF->dst_UV_w);
+			}
+		}
+
+		// Plane V
+		fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size3;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip3)
+		{
+			const int rows=min(MT_DataGF->fstrip3,height-y0);
+			int in_pitch=MT_DataGF->src_pitch3;
+			const BYTE *in=MT_DataGF->src3+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch3),MT_DataGF->src_UV_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch3;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst3+(size_t)y0*MT_DataGF->dst_pitch3;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch3 : MT_DataGF->dst_pitch3;
+
+			resampler_h_chroma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_chroma,MT_DataGF->dst_UV_w,rows,
+				bits_per_pixel,plane_range[3],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch3),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst3+(size_t)(y0+y)*MT_DataGF->dst_pitch3),MT_DataGF->dst_UV_w);
+			}
+		}
+	}
+	else
+	{
+		resampler_h_luma(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
+			MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
+			bits_per_pixel,plane_range[0],mode_YUY2);
+		resampler_h_chroma(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
+			MT_DataGF->resampling_program_chroma,MT_DataGF->dst_UV_w,MT_DataGF->dst_UV_h_max-MT_DataGF->dst_UV_h_min,
+			bits_per_pixel,plane_range[1],mode_YUY2);
+		resampler_h_chroma(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
+			MT_DataGF->resampling_program_chroma,MT_DataGF->dst_UV_w,MT_DataGF->dst_UV_h_max-MT_DataGF->dst_UV_h_min,
+			bits_per_pixel,plane_range[2],mode_YUY2);
+		resampler_h_luma(MT_DataGF->dst4,MT_DataGF->src4,MT_DataGF->dst_pitch4,MT_DataGF->src_pitch4,
+			MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
+			bits_per_pixel,plane_range[3],mode_YUY2);
+	}
 }
 
 
 void FilteredResizeH::ResamplerRGB_MT(MT_Data_Info_ResampleMT *MT_DataGF)
 {
-	resampler_h_luma(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
-		MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
-		bits_per_pixel,plane_range[0],mode_YUY2);
-	resampler_h_luma(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
-		MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
-		bits_per_pixel,plane_range[1],mode_YUY2);
-	resampler_h_luma(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
-		MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
-		bits_per_pixel,plane_range[2],mode_YUY2);
+	if (half_in || half_out)
+	{
+		BYTE *fsrc=MT_DataGF->Buf;
+
+		// Plane G
+		BYTE *fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size1;
+		int height=MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip1)
+		{
+			const int rows=min(MT_DataGF->fstrip1,height-y0);
+			int in_pitch=MT_DataGF->src_pitch1;
+			const BYTE *in=MT_DataGF->src1+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch1),MT_DataGF->src_Y_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch1;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst1+(size_t)y0*MT_DataGF->dst_pitch1;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch1 : MT_DataGF->dst_pitch1;
+
+			resampler_h_luma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,rows,
+				bits_per_pixel,plane_range[0],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch1),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst1+(size_t)(y0+y)*MT_DataGF->dst_pitch1),MT_DataGF->dst_Y_w);
+			}
+		}
+
+		// Plane B
+		fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size2;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip2)
+		{
+			const int rows=min(MT_DataGF->fstrip2,height-y0);
+			int in_pitch=MT_DataGF->src_pitch2;
+			const BYTE *in=MT_DataGF->src2+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch2),MT_DataGF->src_Y_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch2;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst2+(size_t)y0*MT_DataGF->dst_pitch2;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch2 : MT_DataGF->dst_pitch2;
+
+			resampler_h_luma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,rows,
+				bits_per_pixel,plane_range[1],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch2),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst2+(size_t)(y0+y)*MT_DataGF->dst_pitch2),MT_DataGF->dst_Y_w);
+			}
+		}
+
+		// Plane R
+		fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size3;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip3)
+		{
+			const int rows=min(MT_DataGF->fstrip3,height-y0);
+			int in_pitch=MT_DataGF->src_pitch3;
+			const BYTE *in=MT_DataGF->src3+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch3),MT_DataGF->src_Y_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch3;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst3+(size_t)y0*MT_DataGF->dst_pitch3;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch3 : MT_DataGF->dst_pitch3;
+
+			resampler_h_luma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,rows,
+				bits_per_pixel,plane_range[2],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch3),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst3+(size_t)(y0+y)*MT_DataGF->dst_pitch3),MT_DataGF->dst_Y_w);
+			}
+		}
+	}
+	else
+	{
+		resampler_h_luma(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
+			MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
+			bits_per_pixel,plane_range[0],mode_YUY2);
+		resampler_h_luma(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
+			MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
+			bits_per_pixel,plane_range[1],mode_YUY2);
+		resampler_h_luma(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
+			MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
+			bits_per_pixel,plane_range[2],mode_YUY2);
+	}
 }
 
 
 void FilteredResizeH::ResamplerRGBA_MT(MT_Data_Info_ResampleMT *MT_DataGF)
 {
-	resampler_h_luma(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
-		MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
-		bits_per_pixel,plane_range[0],mode_YUY2);
-	resampler_h_luma(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
-		MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
-		bits_per_pixel,plane_range[1],mode_YUY2);
-	resampler_h_luma(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
-		MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
-		bits_per_pixel,plane_range[2],mode_YUY2);
-	resampler_h_luma(MT_DataGF->dst4,MT_DataGF->src4,MT_DataGF->dst_pitch4,MT_DataGF->src_pitch4,
-		MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
-		bits_per_pixel,plane_range[3],mode_YUY2);
+	if (half_in || half_out)
+	{
+		BYTE *fsrc=MT_DataGF->Buf;
+
+		// Plane G
+		BYTE *fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size1;
+		int height=MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip1)
+		{
+			const int rows=min(MT_DataGF->fstrip1,height-y0);
+			int in_pitch=MT_DataGF->src_pitch1;
+			const BYTE *in=MT_DataGF->src1+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch1),MT_DataGF->src_Y_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch1;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst1+(size_t)y0*MT_DataGF->dst_pitch1;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch1 : MT_DataGF->dst_pitch1;
+
+			resampler_h_luma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,rows,
+				bits_per_pixel,plane_range[0],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch1),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst1+(size_t)(y0+y)*MT_DataGF->dst_pitch1),MT_DataGF->dst_Y_w);
+			}
+		}
+
+		// Plane B
+		fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size2;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip2)
+		{
+			const int rows=min(MT_DataGF->fstrip2,height-y0);
+			int in_pitch=MT_DataGF->src_pitch2;
+			const BYTE *in=MT_DataGF->src2+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch2),MT_DataGF->src_Y_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch2;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst2+(size_t)y0*MT_DataGF->dst_pitch2;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch2 : MT_DataGF->dst_pitch2;
+
+			resampler_h_luma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,rows,
+				bits_per_pixel,plane_range[1],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch2),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst2+(size_t)(y0+y)*MT_DataGF->dst_pitch2),MT_DataGF->dst_Y_w);
+			}
+		}
+
+		// Plane R
+		fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size3;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip3)
+		{
+			const int rows=min(MT_DataGF->fstrip3,height-y0);
+			int in_pitch=MT_DataGF->src_pitch3;
+			const BYTE *in=MT_DataGF->src3+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch3),MT_DataGF->src_Y_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch3;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst3+(size_t)y0*MT_DataGF->dst_pitch3;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch3 : MT_DataGF->dst_pitch3;
+
+			resampler_h_luma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,rows,
+				bits_per_pixel,plane_range[2],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch3),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst3+(size_t)(y0+y)*MT_DataGF->dst_pitch3),MT_DataGF->dst_Y_w);
+			}
+		}
+
+		// Plane A
+		fdst=MT_DataGF->Buf+MT_DataGF->fsrc_size4;
+
+		for (int y0=0; y0<height; y0+=MT_DataGF->fstrip4)
+		{
+			const int rows=min(MT_DataGF->fstrip4,height-y0);
+			int in_pitch=MT_DataGF->src_pitch4;
+			const BYTE *in=MT_DataGF->src4+(size_t)y0*in_pitch;
+
+			if (half_in)
+			{
+				for (int y=0; y<rows; y++)
+					half_to_float_row(reinterpret_cast<const uint16_t*>(in+(size_t)y*in_pitch),
+						reinterpret_cast<float*>(fsrc+(size_t)y*MT_DataGF->fsrc_pitch4),MT_DataGF->src_Y_w);
+				in=fsrc;
+				in_pitch=MT_DataGF->fsrc_pitch4;
+			}
+			
+			BYTE *out=half_out ? fdst : MT_DataGF->dst4+(size_t)y0*MT_DataGF->dst_pitch4;
+			const int out_pitch = half_out ? MT_DataGF->fdst_pitch4 : MT_DataGF->dst_pitch4;
+
+			resampler_h_luma(out,in,out_pitch,in_pitch,
+				MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,rows,
+				bits_per_pixel,plane_range[3],mode_YUY2);
+
+			if (half_out)
+			{
+				for (int y=0; y<rows; y++)
+					float_to_half_row(reinterpret_cast<const float*>(fdst+(size_t)y*MT_DataGF->fdst_pitch4),
+						reinterpret_cast<uint16_t*>(MT_DataGF->dst4+(size_t)(y0+y)*MT_DataGF->dst_pitch4),MT_DataGF->dst_Y_w);
+			}
+		}
+
+
+	}
+	else
+	{
+		resampler_h_luma(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
+			MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
+			bits_per_pixel,plane_range[0],mode_YUY2);
+		resampler_h_luma(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
+			MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
+			bits_per_pixel,plane_range[1],mode_YUY2);
+		resampler_h_luma(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
+			MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
+			bits_per_pixel,plane_range[2],mode_YUY2);
+		resampler_h_luma(MT_DataGF->dst4,MT_DataGF->src4,MT_DataGF->dst_pitch4,MT_DataGF->src_pitch4,
+			MT_DataGF->resampling_program_luma,MT_DataGF->dst_Y_w,MT_DataGF->dst_Y_h_max-MT_DataGF->dst_Y_h_min,
+			bits_per_pixel,plane_range[3],mode_YUY2);
+	}
 }
 
 
@@ -1362,6 +1952,18 @@ void FilteredResizeH::StaticThreadpoolH(void *ptr)
 	}
 }
 
+
+static void FreeFloat16Buffers(uint8_t threads_number, MT_Data_Info_ResampleMT Data_MT[], IScriptEnvironment *env)
+{
+	for(int16_t i=(int16_t)threads_number-1; i>=0; i--)
+	{
+		if (Data_MT[i].Buf!=nullptr)
+		{
+			env->Free(Data_MT[i].Buf);
+			Data_MT[i].Buf=nullptr;
+		}
+	}
+}
 
 PVideoFrame __stdcall FilteredResizeH::GetFrame(int n, IScriptEnvironment* env)
 {
@@ -1399,12 +2001,107 @@ PVideoFrame __stdcall FilteredResizeH::GetFrame(int n, IScriptEnvironment* env)
 	
   int8_t idxPool=-1;
 
-  if (threads_number>1)
-  {
-	if ((!poolInterface->RequestThreadPool(UserId,idxPool,threads_number,MT_ThreadGF)) || (idxPool==-1))
-		env->ThrowError("ResizeHMT: Error with the TheadPool while requesting threadpool!");
-  }
-  
+	//FLOAT16
+	if (half_in || half_out)
+	{
+		for(uint8_t i=0; i<threads_number; i++)
+		{
+			MT_DataGF[i].fsrc_pitch1=AlignNumber(MT_DataGF[i].src_Y_w*(int)sizeof(float),FRAME_ALIGN);
+			MT_DataGF[i].fdst_pitch1=AlignNumber(MT_DataGF[i].dst_Y_w*(int)sizeof(float),FRAME_ALIGN);
+			MT_DataGF[i].fstrip1=max(1,min(MT_Data[i].dst_Y_h_max-MT_Data[i].dst_Y_h_min,resampling_program_luma->max_scanlines));
+			MT_DataGF[i].fsrc_size1=half_in ? (size_t)MT_DataGF[i].fsrc_pitch1*MT_DataGF[i].fstrip1+FRAME_ALIGN:0;
+			MT_DataGF[i].fdst_size1=half_out ? (size_t)MT_DataGF[i].fdst_pitch1*MT_DataGF[i].fstrip1+FRAME_ALIGN:0;
+			
+			if (!grey && vi.IsPlanar())
+			{
+				MT_DataGF[i].fsrc_pitch2=AlignNumber(MT_DataGF[i].src_UV_w*(int)sizeof(float),FRAME_ALIGN);
+				MT_DataGF[i].fsrc_pitch3=AlignNumber(MT_DataGF[i].src_UV_w*(int)sizeof(float),FRAME_ALIGN);
+
+				MT_DataGF[i].fdst_pitch2=AlignNumber(MT_DataGF[i].dst_UV_w*(int)sizeof(float),FRAME_ALIGN);
+				MT_DataGF[i].fdst_pitch3=AlignNumber(MT_DataGF[i].dst_UV_w*(int)sizeof(float),FRAME_ALIGN);
+
+				if (!isRGBPfamily)
+				{
+					MT_DataGF[i].fstrip2=max(1,min(MT_Data[i].dst_UV_h_max-MT_Data[i].dst_UV_h_min,resampling_program_chroma->max_scanlines));
+					MT_DataGF[i].fstrip3=max(1,min(MT_Data[i].dst_UV_h_max-MT_Data[i].dst_UV_h_min,resampling_program_chroma->max_scanlines));
+				}
+				else
+				{
+					MT_DataGF[i].fstrip2=max(1,min(MT_Data[i].dst_UV_h_max-MT_Data[i].dst_UV_h_min,resampling_program_luma->max_scanlines));
+					MT_DataGF[i].fstrip3=max(1,min(MT_Data[i].dst_UV_h_max-MT_Data[i].dst_UV_h_min,resampling_program_luma->max_scanlines));
+				}
+
+				MT_DataGF[i].fsrc_size2=half_in ? (size_t)MT_DataGF[i].fsrc_pitch2*MT_DataGF[i].fstrip2+FRAME_ALIGN:0;
+				MT_DataGF[i].fsrc_size3=half_in ? (size_t)MT_DataGF[i].fsrc_pitch3*MT_DataGF[i].fstrip3+FRAME_ALIGN:0;
+				
+				MT_DataGF[i].fdst_size2=half_out ? (size_t)MT_DataGF[i].fdst_pitch2*MT_DataGF[i].fstrip2+FRAME_ALIGN:0;
+				MT_DataGF[i].fdst_size3=half_out ? (size_t)MT_DataGF[i].fdst_pitch3*MT_DataGF[i].fstrip3+FRAME_ALIGN:0;
+
+				if (isAlphaChannel)
+				{
+					MT_DataGF[i].fsrc_pitch4=AlignNumber(MT_DataGF[i].src_Y_w*(int)sizeof(float),FRAME_ALIGN);
+					MT_DataGF[i].fdst_pitch4=AlignNumber(MT_DataGF[i].dst_Y_w*(int)sizeof(float),FRAME_ALIGN);
+					MT_DataGF[i].fstrip4=max(1,min(MT_Data[i].dst_Y_h_max-MT_Data[i].dst_Y_h_min,resampling_program_luma->max_scanlines));
+					MT_DataGF[i].fsrc_size4=half_in ? (size_t)MT_DataGF[i].fsrc_pitch4*MT_DataGF[i].fstrip4+FRAME_ALIGN:0;
+					MT_DataGF[i].fdst_size4=half_out ? (size_t)MT_DataGF[i].fdst_pitch4*MT_DataGF[i].fstrip4+FRAME_ALIGN:0;
+				}
+				else
+				{
+					MT_DataGF[i].fsrc_pitch4=0;
+					MT_DataGF[i].fdst_pitch4=0;
+					MT_DataGF[i].fstrip4=0;
+					MT_DataGF[i].fsrc_size4=0;
+					MT_DataGF[i].fdst_size4=0;
+				}
+			}
+			else
+			{
+				MT_DataGF[i].fsrc_pitch2=0;
+				MT_DataGF[i].fsrc_pitch3=0;
+				MT_DataGF[i].fsrc_pitch4=0;
+				
+				MT_DataGF[i].fdst_pitch2=0;
+				MT_DataGF[i].fdst_pitch3=0;
+				MT_DataGF[i].fdst_pitch4=0;
+				
+				MT_DataGF[i].fstrip2=0;
+				MT_DataGF[i].fstrip3=0;
+				MT_DataGF[i].fstrip4=0;
+
+				MT_DataGF[i].fsrc_size2=0;
+				MT_DataGF[i].fsrc_size3=0;
+				MT_DataGF[i].fsrc_size4=0;
+
+				MT_DataGF[i].fdst_size2=0;
+				MT_DataGF[i].fdst_size3=0;
+				MT_DataGF[i].fdst_size4=0;
+			}
+			
+			size_t BufSize=MT_DataGF[i].fsrc_size1+MT_DataGF[i].fdst_size1;
+
+			BufSize=max(BufSize,MT_DataGF[i].fsrc_size2+MT_DataGF[i].fdst_size2);
+			BufSize=max(BufSize,MT_DataGF[i].fsrc_size3+MT_DataGF[i].fdst_size3);
+			BufSize=max(BufSize,MT_DataGF[i].fsrc_size4+MT_DataGF[i].fdst_size4);
+
+			MT_DataGF[i].Buf=static_cast<BYTE*>(env->Allocate(BufSize+FRAME_ALIGN,FRAME_ALIGN,AVS_POOLED_ALLOC));
+			if (MT_DataGF[i].Buf==nullptr)
+			{
+				FreeFloat16Buffers(threads_number,MT_DataGF,env);
+				env->ThrowError("ResizeHMT: Could not reserve memory for FLOAT16 buffer in a resampler!");
+			}
+		}
+	}
+
+
+	if (threads_number>1)
+	{
+		if ((!poolInterface->RequestThreadPool(UserId,idxPool,threads_number,MT_ThreadGF)) || (idxPool==-1))
+		{
+			if (half_in || half_out) FreeFloat16Buffers(threads_number,MT_DataGF,env);
+			env->ThrowError("ResizeHMT: Error with the TheadPool while requesting threadpool!");
+		}
+	}
+ 
 	for(uint8_t i=0; i<threads_number; i++)
 	{
 		MT_DataGF[i].src1=srcp_1+(MT_Data[i].src_Y_h_min*src_pitch_1);
@@ -1468,6 +2165,8 @@ PVideoFrame __stdcall FilteredResizeH::GetFrame(int n, IScriptEnvironment* env)
 			default : break;
 		}
 	}
+
+	if (half_in || half_out) FreeFloat16Buffers(threads_number,MT_DataGF,env);
 
   return dst;
 }
@@ -1998,11 +2697,10 @@ FilteredResizeH::~FilteredResizeH(void)
 
 FilteredResizeV::FilteredResizeV( PClip _child, double subrange_top, double subrange_height, int target_height,
 	uint8_t _threads,bool _sleep,int range_mode,bool desample,int accuracy,int ChromaS,uint8_t ShiftC, bool negativePrefetch,
-	bool _avsp, bool preserve_center, ChromaLocation_e chroma_placement, bool ResizeH, ResamplingFunction* func, IScriptEnvironment* env )
+	bool _avsp, bool preserve_center, ChromaLocation_e chroma_placement,
+	bool ResizeH, ResamplingFunction* func, IScriptEnvironment* env, int float16_out)
   : GenericVideoFilter(_child),
     resampling_program_luma(nullptr), resampling_program_chroma(nullptr),resampling_program_chroma_planeV(nullptr),
-    src_pitch_table_luma(nullptr), src_pitch_table_chromaU(nullptr), src_pitch_table_chromaV(nullptr),
-    src_pitch_luma(-1), src_pitch_chromaU(-1), src_pitch_chromaV(-1),
 	sleep(_sleep),threads(_threads),avsp(_avsp)
 {
 	int16_t i;
@@ -2010,6 +2708,7 @@ FilteredResizeV::FilteredResizeV( PClip _child, double subrange_top, double subr
     pixelsize = (uint8_t)vi.ComponentSize(); // AVS16
 	grey = vi.IsY();
 	bits_per_pixel = (uint8_t)vi.BitsPerComponent();
+	SetupFloat16(vi,float16_out,half_in,half_out,pixelsize,bits_per_pixel,env);
 	isRGBPfamily = vi.IsPlanarRGB() || vi.IsPlanarRGBA();
 	isAlphaChannel = vi.IsYUVA() || vi.IsPlanarRGBA();
 	mode_YUY2 = vi.IsYUY2();
@@ -2020,10 +2719,12 @@ FilteredResizeV::FilteredResizeV( PClip _child, double subrange_top, double subr
   Enable_SSSE3 = (env->GetCPUFlags() & CPUF_SSSE3)!=0;
   Enable_SSE4_1 = (env->GetCPUFlags() & CPUF_SSE4_1)!=0;
   Enable_AVX2 = false;
+  Enable_F16C = false;
   Enable_AVX512_Base = false;
   Enable_AVX512_Fast = false;
 #ifdef AVX2_BUILD_POSSIBLE
   Enable_AVX2 = avsp && ((env->GetCPUFlags() & CPUF_AVX2)!=0);
+  Enable_F16C = avsp && ((env->GetCPUFlags() & CPUF_F16C)!=0);
 #endif
 #ifdef AVX512_BUILD_POSSIBLE
   Enable_AVX512_Base = avsp && ((env->GetCPUFlags() & CPUF_AVX512_BASE)!=0);
@@ -2119,14 +2820,6 @@ FilteredResizeV::FilteredResizeV( PClip _child, double subrange_top, double subr
 	  else env->ThrowError("ResizeVMT: Matrix can't be reversed!");
   }
 
-  src_pitch_table_luma = (int *)_aligned_malloc(sizeof(int) * vi.height, 64);
-  if (src_pitch_table_luma==nullptr)
-  {
-	  FreeData();
-	  if (threads>1) poolInterface->DeAllocateAllThreads(true);
-	  env->ThrowError("ResizeVMT: Could not reserve memory in a resampler.");
-  }
-  
   if (vi.IsPlanar() && !grey && !isRGBPfamily)
   {
     const int div   = 1 << shift_h;
@@ -2206,31 +2899,38 @@ FilteredResizeV::FilteredResizeV( PClip _child, double subrange_top, double subr
 		else env->ThrowError("ResizeVMT: Error while GetResamplingProgram for chroma!");
 	}
 
-	src_pitch_table_chromaU = (int *)_aligned_malloc(sizeof(int) * (vi.height >> shift_h), 64);
-	src_pitch_table_chromaV = (int *)_aligned_malloc(sizeof(int) * (vi.height >> shift_h), 64);
-	if ((src_pitch_table_chromaU==nullptr) || (src_pitch_table_chromaV==nullptr))
-	{
-		FreeData();
-		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("ResizeVMT: Could not reserve memory in a resampler.");
-	}	
-
 	const int h_UV=vi.height >> shift_h;
 
 	resize_prepare_coeffs(resampling_program_chroma,env,8);
 	// for SIMD friendliness and more: consolidate the kernel_size vs filter_size at the end.
 	// See comments at FilteredResizeH::GetResampler
-    resampler_chroma_aligned = GetResampler(true,resampling_program_chroma,env);
-    resampler_chroma_unaligned = GetResampler(false,resampling_program_chroma,env);
+	if (half_in || half_out)
+	{
+		resampler_chroma_aligned = GetResamplerFloat16(half_in,half_out,resampling_program_chroma,env);
+		resampler_chroma_unaligned = resampler_chroma_aligned;
+	}
+	else
+	{
+		resampler_chroma_aligned = GetResampler(true,resampling_program_chroma,env);
+		resampler_chroma_unaligned = GetResampler(false,resampling_program_chroma,env);
+	}
 	
-	if (Chroma_PlaneV) GetResampler(true,resampling_program_chroma_planeV,env);
+	if (Chroma_PlaneV) resize_prepare_coeffs(resampling_program_chroma_planeV,env,8);
   }
 
   resize_prepare_coeffs(resampling_program_luma,env,8);
   // for SIMD friendliness and more: consolidate the kernel_size vs filter_size at the end.
   // See comments at FilteredResizeH::GetResampler
-  resampler_luma_aligned   = GetResampler(true,resampling_program_luma,env);
-  resampler_luma_unaligned = GetResampler(false,resampling_program_luma,env);
+  if (half_in || half_out)
+  {
+		resampler_luma_aligned = GetResamplerFloat16(half_in,half_out,resampling_program_luma,env);
+		resampler_luma_unaligned = resampler_luma_aligned;
+  }
+  else
+  {
+	resampler_luma_aligned   = GetResampler(true,resampling_program_luma,env);
+	resampler_luma_unaligned = GetResampler(false,resampling_program_luma,env);
+  }
 
   if (SizeV<32) threads_number=1;
   else threads_number=threads;
@@ -2267,6 +2967,7 @@ FilteredResizeV::FilteredResizeV( PClip _child, double subrange_top, double subr
 
   // Change target video info size
   vi.height = SizeV;
+  SetFloat16OutputFormat(vi,half_in,half_out);
 }
 
 
@@ -2504,11 +3205,11 @@ void FilteredResizeV::ResamplerY_MT(MT_Data_Info_ResampleMT *MT_DataGF)
 	if (MT_DataGF->aligned1)
 		resampler_luma_aligned(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[0],mode_YUY2);
+			plane_range[0],mode_YUY2);
 	else
 		resampler_luma_unaligned(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[0],mode_YUY2);
+			plane_range[0],mode_YUY2);
 }
 
 
@@ -2517,27 +3218,27 @@ void FilteredResizeV::ResamplerYUV_MT(MT_Data_Info_ResampleMT *MT_DataGF)
 	if (MT_DataGF->aligned1)
 		resampler_luma_aligned(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[0],mode_YUY2);
+			plane_range[0],mode_YUY2);
 	else
 		resampler_luma_unaligned(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[0],mode_YUY2);
+			plane_range[0],mode_YUY2);
 	if (MT_DataGF->aligned2)
 		resampler_chroma_aligned(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
 			MT_DataGF->resampling_program_chroma,MT_DataGF->src_UV_w,bits_per_pixel,MT_DataGF->dst_UV_h_min,MT_DataGF->dst_UV_h_max,
-			MT_DataGF->src_pitch_table_chromaU,plane_range[1],mode_YUY2);
+			plane_range[1],mode_YUY2);
 	else
 		resampler_chroma_unaligned(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
 			MT_DataGF->resampling_program_chroma,MT_DataGF->src_UV_w,bits_per_pixel,MT_DataGF->dst_UV_h_min,MT_DataGF->dst_UV_h_max,
-			MT_DataGF->src_pitch_table_chromaU,plane_range[1],mode_YUY2);
+			plane_range[1],mode_YUY2);
 	if (MT_DataGF->aligned3)
 		resampler_chroma_aligned(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
 			MT_DataGF->resampling_program_chromaV,MT_DataGF->src_UV_w,bits_per_pixel,MT_DataGF->dst_UV_h_min,MT_DataGF->dst_UV_h_max,
-			MT_DataGF->src_pitch_table_chromaV,plane_range[2],mode_YUY2);
+			plane_range[2],mode_YUY2);
 	else
 		resampler_chroma_unaligned(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
 			MT_DataGF->resampling_program_chromaV,MT_DataGF->src_UV_w,bits_per_pixel,MT_DataGF->dst_UV_h_min,MT_DataGF->dst_UV_h_max,
-			MT_DataGF->src_pitch_table_chromaV,plane_range[2],mode_YUY2);
+			plane_range[2],mode_YUY2);
 }
 
 
@@ -2546,35 +3247,35 @@ void FilteredResizeV::ResamplerYUVA_MT(MT_Data_Info_ResampleMT *MT_DataGF)
 	if (MT_DataGF->aligned1)
 		resampler_luma_aligned(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[0],mode_YUY2);
+			plane_range[0],mode_YUY2);
 	else
 		resampler_luma_unaligned(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[0],mode_YUY2);
+			plane_range[0],mode_YUY2);
 	if (MT_DataGF->aligned2)
 		resampler_chroma_aligned(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
 			MT_DataGF->resampling_program_chroma,MT_DataGF->src_UV_w,bits_per_pixel,MT_DataGF->dst_UV_h_min,MT_DataGF->dst_UV_h_max,
-			MT_DataGF->src_pitch_table_chromaU,plane_range[1],mode_YUY2);
+			plane_range[1],mode_YUY2);
 	else
 		resampler_chroma_unaligned(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
 			MT_DataGF->resampling_program_chroma,MT_DataGF->src_UV_w,bits_per_pixel,MT_DataGF->dst_UV_h_min,MT_DataGF->dst_UV_h_max,
-			MT_DataGF->src_pitch_table_chromaU,plane_range[1],mode_YUY2);
+			plane_range[1],mode_YUY2);
 	if (MT_DataGF->aligned3)
 		resampler_chroma_aligned(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
 			MT_DataGF->resampling_program_chromaV,MT_DataGF->src_UV_w,bits_per_pixel,MT_DataGF->dst_UV_h_min,MT_DataGF->dst_UV_h_max,
-			MT_DataGF->src_pitch_table_chromaV,plane_range[2],mode_YUY2);
+			plane_range[2],mode_YUY2);
 	else
 		resampler_chroma_unaligned(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
 			MT_DataGF->resampling_program_chromaV,MT_DataGF->src_UV_w,bits_per_pixel,MT_DataGF->dst_UV_h_min,MT_DataGF->dst_UV_h_max,
-			MT_DataGF->src_pitch_table_chromaV,plane_range[2],mode_YUY2);
+			plane_range[2],mode_YUY2);
 	if (MT_DataGF->aligned4)
 		resampler_luma_aligned(MT_DataGF->dst4,MT_DataGF->src4,MT_DataGF->dst_pitch4,MT_DataGF->src_pitch4,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[3],mode_YUY2);
+			plane_range[3],mode_YUY2);
 	else
 		resampler_luma_unaligned(MT_DataGF->dst4,MT_DataGF->src4,MT_DataGF->dst_pitch4,MT_DataGF->src_pitch4,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[3],mode_YUY2);
+			plane_range[3],mode_YUY2);
 }
 
 
@@ -2583,27 +3284,27 @@ void FilteredResizeV::ResamplerRGB_MT(MT_Data_Info_ResampleMT *MT_DataGF)
 	if (MT_DataGF->aligned1)
 		resampler_luma_aligned(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[0],mode_YUY2);
+			plane_range[0],mode_YUY2);
 	else
 		resampler_luma_unaligned(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[0],mode_YUY2);
+			plane_range[0],mode_YUY2);
 	if (MT_DataGF->aligned2)
 		resampler_luma_aligned(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[1],mode_YUY2);
+			plane_range[1],mode_YUY2);
 	else
 		resampler_luma_unaligned(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[1],mode_YUY2);
+			plane_range[1],mode_YUY2);
 	if (MT_DataGF->aligned3)
 		resampler_luma_aligned(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[2],mode_YUY2);
+			plane_range[2],mode_YUY2);
 	else
 		resampler_luma_unaligned(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[2],mode_YUY2);
+			plane_range[2],mode_YUY2);
 }
 
 
@@ -2612,35 +3313,35 @@ void FilteredResizeV::ResamplerRGBA_MT(MT_Data_Info_ResampleMT *MT_DataGF)
 	if (MT_DataGF->aligned1)
 		resampler_luma_aligned(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[0],mode_YUY2);
+			plane_range[0],mode_YUY2);
 	else
 		resampler_luma_unaligned(MT_DataGF->dst1,MT_DataGF->src1,MT_DataGF->dst_pitch1,MT_DataGF->src_pitch1,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[0],mode_YUY2);
+			plane_range[0],mode_YUY2);
 	if (MT_DataGF->aligned2)
 		resampler_luma_aligned(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[1],mode_YUY2);
+			plane_range[1],mode_YUY2);
 	else
 		resampler_luma_unaligned(MT_DataGF->dst2,MT_DataGF->src2,MT_DataGF->dst_pitch2,MT_DataGF->src_pitch2,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[1],mode_YUY2);
+			plane_range[1],mode_YUY2);
 	if (MT_DataGF->aligned3)
 		resampler_luma_aligned(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[2],mode_YUY2);
+			plane_range[2],mode_YUY2);
 	else
 		resampler_luma_unaligned(MT_DataGF->dst3,MT_DataGF->src3,MT_DataGF->dst_pitch3,MT_DataGF->src_pitch3,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[2],mode_YUY2);
+			plane_range[2],mode_YUY2);
 	if (MT_DataGF->aligned4)
 		resampler_luma_aligned(MT_DataGF->dst4,MT_DataGF->src4,MT_DataGF->dst_pitch4,MT_DataGF->src_pitch4,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[3],mode_YUY2);
+			plane_range[3],mode_YUY2);
 	else
 		resampler_luma_unaligned(MT_DataGF->dst4,MT_DataGF->src4,MT_DataGF->dst_pitch4,MT_DataGF->src_pitch4,
 			MT_DataGF->resampling_program_luma,MT_DataGF->src_Y_w,bits_per_pixel,MT_DataGF->dst_Y_h_min,MT_DataGF->dst_Y_h_max,
-			MT_DataGF->src_pitch_table_luma,plane_range[3],mode_YUY2);
+			plane_range[3],mode_YUY2);
 }
 
 
@@ -2701,27 +3402,6 @@ PVideoFrame __stdcall FilteredResizeV::GetFrame(int n, IScriptEnvironment* env)
   for(uint8_t i=0; i<threads_number; i++)
 	MT_ThreadGF[i].pData=(void *)MT_DataGF;
 
-  // Create pitch table
-  if (src_pitch_luma != src->GetPitch())
-  {
-    resize_v_create_pitch_table(src_pitch_table_luma, src->GetPitch(), src->GetHeight(),pixelsize);
-	src_pitch_luma = src->GetPitch();
-  }
-
-  if (!grey && vi.IsPlanar() && !isRGBPfamily)
-  {
-	if (src_pitch_chromaU != src->GetPitch(PLANAR_U))
-	{
-		resize_v_create_pitch_table(src_pitch_table_chromaU, src->GetPitch(PLANAR_U), src->GetHeight(PLANAR_U),pixelsize);
-		src_pitch_chromaU = src->GetPitch(PLANAR_U);
-	}	  
-	if (src_pitch_chromaV != src->GetPitch(PLANAR_V))
-	{
-		resize_v_create_pitch_table(src_pitch_table_chromaV, src->GetPitch(PLANAR_V), src->GetHeight(PLANAR_V),pixelsize);
-		src_pitch_chromaV = src->GetPitch(PLANAR_V);
-	}	
-  }
-
   int8_t idxPool=-1;
 
   if (threads_number>1)
@@ -2774,9 +3454,6 @@ PVideoFrame __stdcall FilteredResizeV::GetFrame(int n, IScriptEnvironment* env)
 			) MT_DataGF[i].aligned4=true;
 		else MT_DataGF[i].aligned4=false;
 		
-		MT_DataGF[i].src_pitch_table_luma=src_pitch_table_luma;
-		MT_DataGF[i].src_pitch_table_chromaU=src_pitch_table_chromaU;
-		MT_DataGF[i].src_pitch_table_chromaV=src_pitch_table_chromaV;
 		MT_DataGF[i].resampling_program_luma=resampling_program_luma;
 		MT_DataGF[i].resampling_program_chroma=resampling_program_chroma;
 		MT_DataGF[i].resampling_program_chromaV=resampling_program_chroma_planeV;
@@ -2931,14 +3608,48 @@ ResamplerV FilteredResizeV::GetResampler(bool aligned, ResamplingProgram* progra
 }
 
 
+// 16 bit float source and/or target: the 32 bit float resizers with 16 bit float loads / stores (widened in
+// registers, rounded once at the store), chosen as GetResampler chooses the 32 bit float one, so the result is
+// the 32 bit float result rounded (the same as ConvertBits(32) - resize - ConvertBits(16.0)) on every CPU.
+ResamplerV FilteredResizeV::GetResamplerFloat16(bool half_in, bool half_out, ResamplingProgram* program, IScriptEnvironment* env)
+{
+  if (program->filter_size_real==1)
+  {
+    if (half_in && half_out) return resize_v_planar_pointresize<uint16_t>;
+    return half_in ? resize_v_planar_pointresize_float16<true> : resize_v_planar_pointresize_float16<false>;
+  }
+
+#define AVS_F16_PICK(fn) (half_in ? (half_out ? fn<true, true> : fn<true, false>) : fn<false, true>)
+
+	if (Enable_SSE2)
+	{
+#ifdef AVX512_BUILD_POSSIBLE
+		if (Enable_AVX512_Base) return AVS_F16_PICK(resize_v_avx512_planar_float16_w_sr);
+		else
+#endif
+		{
+#ifdef AVX2_BUILD_POSSIBLE
+			if (Enable_AVX2 && Enable_F16C) return AVS_F16_PICK(resize_v_avx2_planar_float16_w_sr);
+			else
+#endif
+			{
+				return AVS_F16_PICK(resize_v_sse2_planar_float16);
+			}
+		}
+	}
+	else
+	{
+		env->ThrowError("ResampleVMT: Impossible to get a FLOAT16 resampler.");
+		return nullptr;
+	}
+}
+
+
 void FilteredResizeV::FreeData(void) 
 {
 	mydelete(resampling_program_luma);
 	mydelete(resampling_program_chroma);
 	if (Chroma_PlaneV) mydelete(resampling_program_chroma_planeV);
-	myalignedfree(src_pitch_table_luma);
-	myalignedfree(src_pitch_table_chromaU);
-	myalignedfree(src_pitch_table_chromaV);
 }
 
 
@@ -2957,20 +3668,20 @@ FilteredResizeV::~FilteredResizeV(void)
 PClip FilteredResizeMT::CreateResizeH(PClip clip, double subrange_left, double subrange_width, int target_width,
                     uint8_t _threads,bool _sleep,int range_mode,bool desample,int accuracy,bool negativePrefetch,
 					bool _avsp,bool preserve_center,ChromaLocation_e chroma_placement,
-					ResamplingFunction* func,IScriptEnvironment* env)
+					ResamplingFunction* func,IScriptEnvironment* env,int float16_out)
 {
 	return new FilteredResizeH(clip, subrange_left, subrange_width, target_width,_threads,_sleep,range_mode,desample,
-		accuracy,negativePrefetch,_avsp,preserve_center,chroma_placement,func, env);
+		accuracy,negativePrefetch,_avsp,preserve_center,chroma_placement,func,env,float16_out);
 }
 
 
 PClip FilteredResizeMT::CreateResizeV(PClip clip, double subrange_top, double subrange_height, int target_height,
                     uint8_t _threads,bool _sleep,int range_mode,bool desample,int accuracy,int ChromaS,uint8_t ShiftC,
 					bool negativePrefetch,bool _avsp,bool preserve_center,ChromaLocation_e chroma_placement,
-					bool ResizeH,ResamplingFunction* func,IScriptEnvironment* env)
+					bool ResizeH,ResamplingFunction* func,IScriptEnvironment* env,int float16_out)
 {
 	return new FilteredResizeV(clip, subrange_top, subrange_height, target_height,_threads,_sleep,range_mode,desample,
-		accuracy,ChromaS,ShiftC,negativePrefetch,_avsp,preserve_center,chroma_placement,ResizeH,func,env);
+		accuracy,ChromaS,ShiftC,negativePrefetch,_avsp,preserve_center,chroma_placement,ResizeH,func,env,float16_out);
 }
 
 
@@ -3000,6 +3711,9 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
   }
 
   if ((range_mode<0) || (range_mode>4)) env->ThrowError("ResizeMT: [range] must be between 0 and 4.");
+  
+  if (vi.IsFloat16() && !((env->GetCPUFlags() & CPUF_SSSE3) == CPUF_SSSE3))
+	   env->ThrowError("ResizeMT: FLOAT16 requires SSSE3.");
 
   prefetch=abs(prefetch);
   if (prefetch>MAX_THREAD_POOL) env->ThrowError("ResizeMT: [prefetch] can't be higher than %d.",MAX_THREAD_POOL);
@@ -3083,7 +3797,7 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 
   if (SizeH==-1) env->ThrowError("ResizeMT: Error while GetDesamplingData");
 
-  bool fast_resize=((env->GetCPUFlags() & CPUF_SSSE3) == CPUF_SSSE3 ) && vi.IsPlanar();
+  bool fast_resize=((env->GetCPUFlags() & CPUF_SSSE3) == CPUF_SSSE3) && vi.IsPlanar();
 
   PClip result;
   // ensure that the intermediate area is maximal
@@ -3096,14 +3810,14 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
   {
 	  switch(order)
 	  {
-		case 0 : VFirst=(bits_per_pixel==32)?(area_FirstH<area_FirstV):(area_FirstH>=area_FirstV); break;
+		case 0 : VFirst=(vi.IsFloat16() || (bits_per_pixel==32))?(area_FirstH<area_FirstV):(area_FirstH>=area_FirstV); break;
 		case 1 : VFirst=true; break;
 		case 2 : VFirst=false; break;
-		default : VFirst=(bits_per_pixel==32)?(area_FirstH<area_FirstV):(area_FirstH>=area_FirstV); break;
+		default : VFirst=(vi.IsFloat16() || (bits_per_pixel==32))?(area_FirstH<area_FirstV):(area_FirstH>=area_FirstV); break;
 	  }
   }
-  else VFirst=(bits_per_pixel==32)?(area_FirstH>=area_FirstV):(area_FirstH<area_FirstV);
-
+  else VFirst=(vi.IsFloat16() || (bits_per_pixel==32))?(area_FirstH>=area_FirstV):(area_FirstH<area_FirstV);
+  
   const bool FTurnL=(!avsp) && (env->FunctionExists("FTurnLeft") && ((env->GetCPUFlags() & CPUF_SSE2)!=0)) && (!vi.IsRGB());
   const bool FTurnR=(!avsp) && (env->FunctionExists("FTurnRight") && ((env->GetCPUFlags() & CPUF_SSE2)!=0)) && (!vi.IsRGB());
 
@@ -3177,6 +3891,8 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 		}
 		else step1=true;
 	}
+	step1=force_V || step1;
+
 	if (!((subrange_left==0) && (subrange_width==target_width) && (subrange_width==vi.width)))
 	{
 		if (CropH)
@@ -3189,6 +3905,7 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 		else step2=true;
 	}
 	else step2=false;
+	step2=force_H || step2;
   }
   else
   {
@@ -3204,6 +3921,8 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 		}
 		else step1=true;
 	}
+	step1=force_H || step1;
+
 	if (!((subrange_top==0) && (subrange_height==target_height) && (subrange_height==vi.height)))
 	{
 		if (CropV)
@@ -3216,8 +3935,16 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 		else step2=true;
 	}
 	else step2=false;
+	step2=force_V || step2;
   }
 
+	int float16_first=-1,float16_second=-1;
+
+	if (vi.IsFloat16() && step1 && step2)
+	{
+		float16_first = 0;
+		float16_second = 1;
+	}
 
 	uint8_t threads_number=1;
 
@@ -3292,10 +4019,10 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 					}
 				}
 				else result = CreateResizeV(clip, subrange_top, subrange_height, target_height,threads_number,_sleep,(step2)?1:range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-					preserve_center,chroma_placement,false,f,env);
+					preserve_center,chroma_placement,false,f,env,-1);
 			}
 			else result = CreateResizeV(clip, subrange_top, subrange_height, target_height,threads_number,_sleep,(step2)?1:range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-				preserve_center,chroma_placement,false,f,env);
+				preserve_center,chroma_placement,false,f,env,-1);
 		}
 		if (!((subrange_left==0) && (subrange_width==target_width) && (subrange_width==vi.width) && !force_H))
 		{
@@ -3349,17 +4076,17 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 							vv = env->Invoke(turnRightFunction,vv).AsClip();
 							if (isAlphaChannel) va = env->Invoke(turnRightFunction,va).AsClip();
 							v = CreateResizeV(v.AsClip(), subrange_left, subrange_width, target_width,threads_number,_sleep,plane_range[0],desample,accuracy,0,shift,negativePrefetch,avsp,
-								preserve_center,chroma_placement,true,f,env);
+								preserve_center,chroma_placement,true,f,env,-1);
 
 							VideoInfo vR = v.AsClip()->GetVideoInfo();
 							int ChromaS=vR.height >> shift;
 
 							vu = CreateResizeV(vu.AsClip(), subrange_left/div, subrange_width/div, target_width >> shift,threads_number,_sleep,plane_range[1],desample,accuracy,ChromaS,0,negativePrefetch,avsp,
-								preserve_center,chroma_placement,true,f,env);
+								preserve_center,chroma_placement,true,f,env,-1);
 							vv = CreateResizeV(vv.AsClip(), subrange_left/div, subrange_width/div, target_width >> shift,threads_number,_sleep,plane_range[2],desample,accuracy,ChromaS,0,negativePrefetch,avsp,
-								preserve_center,chroma_placement,true,f,env);
+								preserve_center,chroma_placement,true,f,env,-1);
 							if (isAlphaChannel) va = CreateResizeV(va.AsClip(), subrange_left, subrange_width, target_width,threads_number,_sleep,plane_range[3],desample,accuracy,0,shift,negativePrefetch,avsp,
-								preserve_center,chroma_placement,true,f,env);
+								preserve_center,chroma_placement,true,f,env,-1);
 							v = env->Invoke(turnLeftFunction,v).AsClip();
 							vu = env->Invoke(turnLeftFunction,vu).AsClip();
 							vv = env->Invoke(turnLeftFunction,vv).AsClip();
@@ -3374,7 +4101,7 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 						{
 							result=env->Invoke(turnRightFunction,result).AsClip();
 							result=CreateResizeV(result, subrange_left, subrange_width, target_width,threads_number,_sleep,range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-								preserve_center,chroma_placement,true,f,env);
+								preserve_center,chroma_placement,true,f,env,-1);
 							result=env->Invoke(turnLeftFunction,result).AsClip();
 						}
 					}
@@ -3382,7 +4109,7 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 					{
 						result=env->Invoke(turnLeftFunction,result).AsClip();
 						result=CreateResizeV(result, subrange_left, subrange_width, target_width,threads_number,_sleep,range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-							preserve_center,chroma_placement,true,f,env);
+							preserve_center,chroma_placement,true,f,env,-1);
 						result=env->Invoke(turnRightFunction,result).AsClip();
 					}
 				}
@@ -3425,17 +4152,17 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 						vv = env->Invoke(turnRightFunction,vv).AsClip();
 						if (isAlphaChannel) va = env->Invoke(turnRightFunction,va).AsClip();
 						v = CreateResizeV(v.AsClip(), subrange_left, subrange_width, target_width,threads_number,_sleep,plane_range[0],desample,accuracy,0,shift,negativePrefetch,avsp,
-							preserve_center,chroma_placement,true,f,env);
+							preserve_center,chroma_placement,true,f,env,-1);
 
 						VideoInfo vR = v.AsClip()->GetVideoInfo();
 						int ChromaS=vR.height >> shift;
 
 						vu = CreateResizeV(vu.AsClip(), subrange_left/div, subrange_width/div, target_width >> shift,threads_number,_sleep,plane_range[1],desample,accuracy,ChromaS,0,negativePrefetch,avsp,
-							preserve_center,chroma_placement,true,f,env);
+							preserve_center,chroma_placement,true,f,env,-1);
 						vv = CreateResizeV(vv.AsClip(), subrange_left/div, subrange_width/div, target_width >> shift,threads_number,_sleep,plane_range[2],desample,accuracy,ChromaS,0,negativePrefetch,avsp,
-							preserve_center,chroma_placement,true,f,env);
+							preserve_center,chroma_placement,true,f,env,-1);
 						if (isAlphaChannel) va = CreateResizeV(va.AsClip(), subrange_left, subrange_width, target_width,threads_number,_sleep,plane_range[3],desample,accuracy,0,shift,negativePrefetch,avsp,
-							preserve_center,chroma_placement,true,f,env);
+							preserve_center,chroma_placement,true,f,env,-1);
 						v = env->Invoke(turnLeftFunction,v).AsClip();
 						vu = env->Invoke(turnLeftFunction,vu).AsClip();
 						vv = env->Invoke(turnLeftFunction,vv).AsClip();
@@ -3450,7 +4177,7 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 					{
 						result=env->Invoke(turnRightFunction,result).AsClip();
 						result=CreateResizeV(result, subrange_left, subrange_width, target_width,threads_number,_sleep,range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-							preserve_center,chroma_placement,true,f,env);
+							preserve_center,chroma_placement,true,f,env,-1);
 						result=env->Invoke(turnLeftFunction,result).AsClip();
 					}
 				}
@@ -3458,7 +4185,7 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 				{
 					result=env->Invoke(turnLeftFunction,result).AsClip();
 					result=CreateResizeV(result, subrange_left, subrange_width, target_width,threads_number,_sleep,range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-						preserve_center,chroma_placement,true,f,env);
+						preserve_center,chroma_placement,true,f,env,-1);
 					result=env->Invoke(turnRightFunction,result).AsClip();
 				}
 			}
@@ -3520,17 +4247,17 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 							vv = env->Invoke(turnRightFunction,vv).AsClip();
 							if (isAlphaChannel) va = env->Invoke(turnRightFunction,va).AsClip();
 							v = CreateResizeV(v.AsClip(), subrange_left, subrange_width, target_width,threads_number,_sleep,(step2)?1:plane_range[0],desample,accuracy,0,shift,negativePrefetch,avsp,
-								preserve_center,chroma_placement,true,f,env);
+								preserve_center,chroma_placement,true,f,env,-1);
 
 							VideoInfo vR = v.AsClip()->GetVideoInfo();
 							int ChromaS=vR.height >> shift;
 
 							vu = CreateResizeV(vu.AsClip(), subrange_left/div, subrange_width/div, target_width >> shift,threads_number,_sleep,(step2)?1:plane_range[1],desample,accuracy,ChromaS,0,negativePrefetch,avsp,
-								preserve_center,chroma_placement,true,f,env);
+								preserve_center,chroma_placement,true,f,env,-1);
 							vv = CreateResizeV(vv.AsClip(), subrange_left/div, subrange_width/div, target_width >> shift,threads_number,_sleep,(step2)?1:plane_range[2],desample,accuracy,ChromaS,0,negativePrefetch,avsp,
-								preserve_center,chroma_placement,true,f,env);
+								preserve_center,chroma_placement,true,f,env,-1);
 							if (isAlphaChannel) va = CreateResizeV(va.AsClip(), subrange_left, subrange_width, target_width,threads_number,_sleep,(step2)?1:plane_range[3],desample,accuracy,0,shift,negativePrefetch,avsp,
-								preserve_center,chroma_placement,true,f,env);
+								preserve_center,chroma_placement,true,f,env,-1);
 							v = env->Invoke(turnLeftFunction,v).AsClip();
 							vu = env->Invoke(turnLeftFunction,vu).AsClip();
 							vv = env->Invoke(turnLeftFunction,vv).AsClip();
@@ -3545,7 +4272,7 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 						{
 							result=env->Invoke(turnRightFunction,clip).AsClip();
 							result=CreateResizeV(result, subrange_left, subrange_width, target_width,threads_number,_sleep,(step2)?1:range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-								preserve_center,chroma_placement,true,f,env);
+								preserve_center,chroma_placement,true,f,env,-1);
 							result=env->Invoke(turnLeftFunction,result).AsClip();
 						}
 					}
@@ -3553,7 +4280,7 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 					{
 						result=env->Invoke(turnLeftFunction,clip).AsClip();
 						result=CreateResizeV(result, subrange_left, subrange_width, target_width,threads_number,_sleep,(step2)?1:range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-							preserve_center,chroma_placement,true,f,env);
+							preserve_center,chroma_placement,true,f,env,-1);
 						result=env->Invoke(turnRightFunction,result).AsClip();
 					}
 				}
@@ -3596,17 +4323,17 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 						vv = env->Invoke(turnRightFunction,vv).AsClip();
 						if (isAlphaChannel) va = env->Invoke(turnRightFunction,va).AsClip();
 						v = CreateResizeV(v.AsClip(), subrange_left, subrange_width, target_width,threads_number,_sleep,(step2)?1:plane_range[0],desample,accuracy,0,shift,negativePrefetch,avsp,
-							preserve_center,chroma_placement,true,f,env);
+							preserve_center,chroma_placement,true,f,env,-1);
 
 						VideoInfo vR = v.AsClip()->GetVideoInfo();
 						int ChromaS=vR.height >> shift;
 
 						vu = CreateResizeV(vu.AsClip(), subrange_left/div, subrange_width/div, target_width >> shift,threads_number,_sleep,(step2)?1:plane_range[1],desample,accuracy,ChromaS,0,negativePrefetch,avsp,
-							preserve_center,chroma_placement,true,f,env);
+							preserve_center,chroma_placement,true,f,env,-1);
 						vv = CreateResizeV(vv.AsClip(), subrange_left/div, subrange_width/div, target_width >> shift,threads_number,_sleep,(step2)?1:plane_range[2],desample,accuracy,ChromaS,0,negativePrefetch,avsp,
-							preserve_center,chroma_placement,true,f,env);
+							preserve_center,chroma_placement,true,f,env,-1);
 						if (isAlphaChannel) va = CreateResizeV(va.AsClip(), subrange_left, subrange_width, target_width,threads_number,_sleep,(step2)?1:plane_range[3],desample,accuracy,0,shift,negativePrefetch,avsp,
-							preserve_center,chroma_placement,true,f,env);
+							preserve_center,chroma_placement,true,f,env,-1);
 						v = env->Invoke(turnLeftFunction,v).AsClip();
 						vu = env->Invoke(turnLeftFunction,vu).AsClip();
 						vv = env->Invoke(turnLeftFunction,vv).AsClip();
@@ -3621,7 +4348,7 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 					{
 						result=env->Invoke(turnRightFunction,clip).AsClip();
 						result=CreateResizeV(result, subrange_left, subrange_width, target_width,threads_number,_sleep,(step2)?1:range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-							preserve_center,chroma_placement,true,f,env);
+							preserve_center,chroma_placement,true,f,env,-1);
 						result=env->Invoke(turnLeftFunction,result).AsClip();
 					}
 				}
@@ -3629,7 +4356,7 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 				{
 					result=env->Invoke(turnLeftFunction,clip).AsClip();
 					result=CreateResizeV(result, subrange_left, subrange_width, target_width,threads_number,_sleep,(step2)?1:range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-						preserve_center,chroma_placement,true,f,env);
+						preserve_center,chroma_placement,true,f,env,-1);
 					result=env->Invoke(turnRightFunction,result).AsClip();
 				}
 			}
@@ -3649,10 +4376,10 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 					}
 				}
 				else result = CreateResizeV(result, subrange_top, subrange_height, target_height,threads_number,_sleep,range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-					preserve_center,chroma_placement,false,f,env);
+					preserve_center,chroma_placement,false,f,env,-1);
 			}
 			else result = CreateResizeV(result, subrange_top, subrange_height, target_height,threads_number,_sleep,range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-				preserve_center,chroma_placement,false,f,env);
+				preserve_center,chroma_placement,false,f,env,-1);
 		}
 	  }
   }
@@ -3663,7 +4390,7 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 		if ((subrange_top==0) && (subrange_height==target_height) && (subrange_height==vi.height) && !force_V) result=clip;
 		else
 		{
-			if (CropV)
+			if (CropV && !force_V)
 			{
 				const int mask = (vi.IsPlanar() && !grey && !isRGBPfamily) ? (1 << vi.GetPlaneHeightSubsampling(PLANAR_U)) - 1 : 0;
 
@@ -3677,14 +4404,14 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 					}
 				}
 				else result = CreateResizeV(clip, subrange_top, subrange_height, target_height,threads_number,_sleep,(step2)?1:range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-					preserve_center,chroma_placement,false,f,env);
+					preserve_center,chroma_placement,false,f,env,float16_first);
 			}
 			else result = CreateResizeV(clip, subrange_top, subrange_height, target_height,threads_number,_sleep,(step2)?1:range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-				preserve_center,chroma_placement,false,f,env);
+				preserve_center,chroma_placement,false,f,env,float16_first);
 		}
 		if (!((subrange_left==0) && (subrange_width==target_width) && (subrange_width==vi.width) && !force_H))
 		{
-			if (CropH)
+			if (CropH  && !force_H)
 			{
 				const int mask = (vi.IsPlanar() && !grey && !isRGBPfamily) ? (1 << vi.GetPlaneWidthSubsampling(PLANAR_U)) - 1 : 0;
 
@@ -3697,10 +4424,10 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 					}
 				}
 				else result = CreateResizeH(result, subrange_left, subrange_width, target_width,threads_number,_sleep,range_mode,desample,accuracy,negativePrefetch,avsp,
-					preserve_center,chroma_placement,f,env);
+					preserve_center,chroma_placement,f,env,float16_second);
 			}
 			else result = CreateResizeH(result, subrange_left, subrange_width, target_width,threads_number,_sleep,range_mode,desample,accuracy,negativePrefetch,avsp,
-				preserve_center,chroma_placement,f,env);
+				preserve_center,chroma_placement,f,env,float16_second);
 		}		
 	  }
 	  else
@@ -3708,7 +4435,7 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 		if ((subrange_left==0) && (subrange_width==target_width) && (subrange_width==vi.width) && !force_H) result=clip;
 		else
 		{
-			if (CropH)
+			if (CropH  && !force_H)
 			{
 				const int mask = (vi.IsPlanar() && !grey && !isRGBPfamily) ? (1 << vi.GetPlaneWidthSubsampling(PLANAR_U)) - 1 : 0;
 
@@ -3722,14 +4449,14 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 					}
 				}
 				else result = CreateResizeH(clip, subrange_left, subrange_width, target_width,threads_number,_sleep,(step2)?1:range_mode,desample,accuracy,negativePrefetch,avsp,
-					preserve_center,chroma_placement,f,env);
+					preserve_center,chroma_placement,f,env,float16_first);
 			}
 			else result = CreateResizeH(clip, subrange_left, subrange_width, target_width,threads_number,_sleep,(step2)?1:range_mode,desample,accuracy,negativePrefetch,avsp,
-				preserve_center,chroma_placement,f,env);
+				preserve_center,chroma_placement,f,env,float16_first);
 		}
 		if (!((subrange_top==0) && (subrange_height==target_height) && (subrange_height==vi.height) && !force_V))
 		{
-			if (CropV)
+			if (CropV  && !force_V)
 			{
 				const int mask = (vi.IsPlanar() && !grey && !isRGBPfamily) ? (1 << vi.GetPlaneHeightSubsampling(PLANAR_U)) - 1 : 0;
 				
@@ -3742,10 +4469,10 @@ PClip FilteredResizeMT::CreateResize(PClip clip, int target_width, int target_he
 					}
 				}
 				else result = CreateResizeV(result, subrange_top, subrange_height, target_height,threads_number,_sleep,range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-					preserve_center,chroma_placement,false,f,env);
+					preserve_center,chroma_placement,false,f,env,float16_second);
 			}
 			else result = CreateResizeV(result, subrange_top, subrange_height, target_height,threads_number,_sleep,range_mode,desample,accuracy,0,0,negativePrefetch,avsp,
-				preserve_center,chroma_placement,false,f,env);
+				preserve_center,chroma_placement,false,f,env,float16_second);
 		}
 	  }
   }

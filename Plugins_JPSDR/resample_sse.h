@@ -35,25 +35,24 @@
 #ifndef __Resample_SSE_H__
 #define __Resample_SSE_H__
 
-// Intrinsics for SSE4.1, SSSE3, SSE3, SSE2, ISSE and MMX
-#include <emmintrin.h>
-#include <smmintrin.h>
-
 #include "avisynth.h"
 #include "./avs/config.h"
 #include "./resample.h"
 
 
 #ifdef X86_32
-void resize_v_mmx_planar(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table,const uint8_t range,const bool mode_YUY2);
+void resize_v_mmx_planar(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2);
 #endif
 
-void resize_v_sse2_planar(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table,const uint8_t range,const bool mode_YUY2);
+void resize_v_sse2_planar(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2);
 
 template<bool lessthan16bit>
-void resize_v_sse2_planar_uint16_t(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table,const uint8_t range,const bool mode_YUY2);
+void resize_v_sse2_planar_uint16_t(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2);
 
-void resize_v_sse2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table,const uint8_t range,const bool mode_YUY2);
+void resize_v_sse2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2);
+// 16 bit float source and/or target (scalar conversion), the same arithmetic as the 32 bit float version
+template<bool half_in, bool half_out>
+void resize_v_sse2_planar_float16(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2);
 
 // =============================================================================
 

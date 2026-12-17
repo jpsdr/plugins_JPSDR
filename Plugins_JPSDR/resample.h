@@ -40,6 +40,7 @@
 #include "./avisynth.h"
 #include "./resample_functions.h"
 #include "./ThreadPoolInterface.h"
+#include "./convert_float16.h"
 
 #define RESAMPLE_MT_VERSION "ResampleMT 2.12.3 JPSDR"
 
@@ -68,7 +69,7 @@ enum { SITE_START, SITE_CENTER, SITE_END }; // H/V agnostic
 #endif
 
 // Resizer function pointer
-typedef void (*ResamplerV)(BYTE *dst, const BYTE *src, int dst_pitch, int src_pitch, ResamplingProgram *program, int width, int bits_per_pixel, int MinY, int MaxY, const int *pitch_table, const uint8_t range, const bool mode_YUY2);
+typedef void (*ResamplerV)(BYTE *dst, const BYTE *src, int dst_pitch, int src_pitch, ResamplingProgram *program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2);
 typedef void (*ResamplerH)(BYTE *dst, const BYTE *src, int dst_pitch, int src_pitch, ResamplingProgram *program, int width, int target_height, int bits_per_pixel, const uint8_t range, const bool mode_YUY2);
 
 
@@ -83,11 +84,16 @@ typedef struct _MT_Data_Info_ResampleMT
 	int32_t dst_Y_h_min,dst_Y_h_max,dst_Y_w;
 	int32_t dst_UV_h_min,dst_UV_h_max,dst_UV_w;
 	bool aligned1,aligned2,aligned3,aligned4;
-	int *src_pitch_table_luma,*src_pitch_table_chromaU,*src_pitch_table_chromaV;
 	ResamplingProgram *resampling_program_luma,*resampling_program_chroma,*resampling_program_chromaV;
 	bool top,bottom;
+	// FLOAT16
+	BYTE *Buf;
+	int fsrc_pitch1,fsrc_pitch2,fsrc_pitch3,fsrc_pitch4;
+	int fdst_pitch1,fdst_pitch2,fdst_pitch3,fdst_pitch4;
+	int fstrip1,fstrip2,fstrip3,fstrip4;
+	size_t fsrc_size1,fsrc_size2,fsrc_size3,fsrc_size4;
+	size_t fdst_size1,fdst_size2,fdst_size3,fdst_size4;
 } MT_Data_Info_ResampleMT;
-
 
 
 /**
@@ -97,10 +103,11 @@ typedef struct _MT_Data_Info_ResampleMT
 class FilteredResizeH : public GenericVideoFilter
 {
 public:
+  // float16_out: -1 keep the source format, 0 32 bit float target, 1 16 bit float target (16 or 32 bit float source)
   FilteredResizeH( PClip _child, double subrange_left, double subrange_width, int target_width, uint8_t _threads,
 	  bool _sleep,int range_mode,bool desample,int accuracy, bool negativePrefetch,
 	  bool _avsp,bool preserve_center,ChromaLocation_e chroma_placement,
-	  ResamplingFunction* func,IScriptEnvironment* env );
+	  ResamplingFunction* func,IScriptEnvironment* env,int float16_out = -1);
   virtual ~FilteredResizeH(void);
   PVideoFrame __stdcall GetFrame(int n, IScriptEnvironment* env);
 
@@ -110,6 +117,10 @@ public:
   ResamplerH GetResampler(bool aligned, ResamplingProgram* program, IScriptEnvironment* env);
 
 private:
+	bool half_in,half_out; // 16 bit float source / target, 32 bit float inside
+	HalfToFloatRowFn half_to_float_row;
+	FloatToHalfRowFn float_to_half_row;
+
 	Public_MT_Data_Thread MT_Thread[MAX_MT_THREADS];
 	MT_Data_Info_ResampleMT MT_Data[MAX_MT_THREADS];
 	uint8_t threads,threads_number;
@@ -155,10 +166,11 @@ private:
 class FilteredResizeV : public GenericVideoFilter
 {
 public:
+  // float16_out: -1 keep the source format, 0 32 bit float target, 1 16 bit float target (16 or 32 bit float source)
   FilteredResizeV(PClip _child, double subrange_top, double subrange_height, int target_height, uint8_t _threads,
 	  bool _sleep,int range_mode,bool desample,int accuracy,int ChromaS,uint8_t ShiftC,bool negativePrefetch,
 	  bool _avsp,bool preserve_center,ChromaLocation_e chroma_placement,
-	  bool ResizeH,ResamplingFunction* func,IScriptEnvironment* env);
+	  bool ResizeH,ResamplingFunction* func,IScriptEnvironment* env,int float16_out = -1);
   virtual ~FilteredResizeV(void);
   PVideoFrame __stdcall GetFrame(int n, IScriptEnvironment* env);
 
@@ -167,6 +179,8 @@ public:
   //static ResamplerV GetResampler(int CPU, bool aligned,int pixelsize, int bits_per_pixel, void*& storage, ResamplingProgram* program);
   //ResamplerV GetResampler(bool aligned,void*& storage, ResamplingProgram* program);
   ResamplerV GetResampler(bool aligned, ResamplingProgram* program, IScriptEnvironment* env);
+  //static ResamplerV GetResamplerFloat16(int CPU, bool half_in, bool half_out, ResamplingProgram* program, IScriptEnvironment* env);
+  ResamplerV GetResamplerFloat16(bool half_in, bool half_out, ResamplingProgram* program, IScriptEnvironment* env);
 
 private:
 	Public_MT_Data_Thread MT_Thread[MAX_MT_THREADS];
@@ -190,23 +204,18 @@ private:
 	void ResamplerRGBA_MT(MT_Data_Info_ResampleMT *MT_DataGF);
 
   bool grey,avsp,isRGBPfamily,isAlphaChannel,has_at_least_v8;
+  bool half_in,half_out; // 16 bit float source / target, 32 bit float inside
   uint8_t pixelsize; // AVS16
   uint8_t bits_per_pixel;
   uint8_t plane_range[4];
   bool mode_YUY2;
-  bool Enable_MMX,Enable_SSE2,Enable_SSE3,Enable_SSSE3,Enable_SSE4_1,Enable_AVX2;
+  bool Enable_MMX,Enable_SSE2,Enable_SSE3,Enable_SSSE3,Enable_SSE4_1,Enable_AVX2,Enable_F16C;
   bool Enable_AVX512_Base,Enable_AVX512_Fast;
   bool Chroma_PlaneV;
 	
   ResamplingProgram *resampling_program_luma;
   ResamplingProgram *resampling_program_chroma;
   ResamplingProgram *resampling_program_chroma_planeV; // same as U unless V is sited differently than U ("dv")
-  int *src_pitch_table_luma;
-  int *src_pitch_table_chromaU;
-  int *src_pitch_table_chromaV;
-  int src_pitch_luma;
-  int src_pitch_chromaU;
-  int src_pitch_chromaV;
 
   ResamplerV resampler_luma_aligned;
   ResamplerV resampler_luma_unaligned;
@@ -222,11 +231,11 @@ public:
 static PClip CreateResizeH( PClip clip, double subrange_left, double subrange_width, int target_width, uint8_t _threads,
 	                         bool _sleep,int range_mode,bool desample,int accuracy, bool negativePrefetch,
 							 bool _avsp, bool preserve_center,ChromaLocation_e chroma_placement,
-							 ResamplingFunction* func,IScriptEnvironment* env );
+							 ResamplingFunction* func,IScriptEnvironment* env, int float16_out = -1);
 static PClip CreateResizeV( PClip clip, double subrange_top, double subrange_height, int target_height, uint8_t _threads,
 	                         bool _sleep,int range_mode,bool desample,int accuracy,int ChromaS,uint8_t ShiftC, bool negativePrefetch,
 							 bool _avsp,bool preserve_center,ChromaLocation_e chroma_placement,
-							 bool ResizeH,ResamplingFunction* func,IScriptEnvironment* env );
+							 bool ResizeH,ResamplingFunction* func,IScriptEnvironment* env, int float16_out = -1);
 
 static PClip CreateResize( PClip clip, int target_width, int target_height, int force, int _threads,
 	bool _LogicalCores,bool _MaxPhysCores, bool _SetAffinity,bool _sleep,int prefetch,int range_mode,

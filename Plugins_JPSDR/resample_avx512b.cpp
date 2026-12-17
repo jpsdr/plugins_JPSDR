@@ -66,7 +66,7 @@ __forceinline __mmask32 _kor_mask32(__mmask32 a, __mmask32 b) { return a | b; }
  * Logic: For each 32-bit lane, it treats the inputs as pairs of 16-bit signed ints,
  * multiplies the pairs, adds them together, and adds the result to the accumulator.
  */
- #if defined(__clang__)
+#if defined(__clang__)
 __attribute__((__target__("avx512f,avx512cd,avx512bw,avx512dq,avx512vl,avx512vnni,avx512vbmi,avx512vbmi2,avx512bitalg,avx512vpopcntdq")))
 #endif
 static AVS_FORCEINLINE __m256i _MM256_DPWSSD_EPI32_SIMUL(__m256i acc, __m256i a, __m256i b) {
@@ -1023,12 +1023,12 @@ void resize_h_planar_float_avx512_transpose_vstripe_ks4(BYTE* dst8, const BYTE* 
 
   // --- outer loop: vertical stripes ---
   for (auto y_from = 0; y_from < height; y_from += max_scanlines) {
-    size_t y_to = min(y_from + max_scanlines, height);
+    const int y_to = min(y_from + max_scanlines, height);
 
     // Reset current_coeff for the start of the stripe
     const float* __restrict current_coeff = program->pixel_coefficient_float;
 
-    size_t x = 0;
+	int x = 0;
 
     // Lambda for 512-bit Core
     auto do_h_float_core = [&](auto partial_load) {
@@ -1157,12 +1157,12 @@ void resize_h_planar_float_avx512_transpose_vstripe_ks8(BYTE* dst8, const BYTE* 
 
   // --- outer loop: vertical stripes ---
   for (auto y_from = 0; y_from < height; y_from += max_scanlines) {
-    size_t y_to = min(y_from + max_scanlines, height);
+    const int y_to = min(y_from + max_scanlines, height);
 
     // Reset current_coeff for the start of the stripe
     const float* __restrict current_coeff = program->pixel_coefficient_float;
 
-    size_t x = 0;
+    int x = 0;
 
     // Lambda for 512-bit Core
     auto do_h_float_core = [&](auto partial_load) {
@@ -2394,7 +2394,7 @@ void resize_h_planar_float_avx512_permutex_vstripe_4s4_ks16(BYTE* dst8, const BY
 #if defined(__clang__)
 __attribute__((__target__("avx512f,avx512cd,avx512bw,avx512dq,avx512vl,avx512vnni,avx512vbmi,avx512vbmi2,avx512bitalg,avx512vpopcntdq")))
 #endif
-void resize_v_avx512_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2)
+void resize_v_avx512_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2)
 {
   AVS_UNUSED(bits_per_pixel);
   AVS_UNUSED(range);
@@ -2407,6 +2407,7 @@ void resize_v_avx512_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, i
   float* __restrict dst = (float*)dst8;
   dst_pitch = dst_pitch / sizeof(float);
   src_pitch = src_pitch / sizeof(float);
+  const int src_pitch2 = 2*src_pitch;
 
   const int kernel_size = program->filter_size_real; // not the aligned
   const int kernel_size_mod2 = (kernel_size / 2) * 2; // Process pairs of rows for better efficiency
@@ -2414,8 +2415,7 @@ void resize_v_avx512_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, i
 
   for (int y = MinY; y < MaxY; y++)
   {
-    int offset = program->pixel_offset[y];
-    const float* src_ptr = src + pitch_table[offset];
+    const float* src_ptr = src + program->pixel_offset[y]*src_pitch;
 
     // 64 byte 16 floats (AVX512 register holds 16 floats)
     // no need for wmod8, alignment is safe 32 bytes at least - is it safe for 64 bytes ?
@@ -2440,7 +2440,7 @@ void resize_v_avx512_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, i
         result_single = _mm512_fmadd_ps(src_even, coeff_even, result_single);
         result_single_2 = _mm512_fmadd_ps(src_odd, coeff_odd, result_single_2);
 
-        src2_ptr += 2 * src_pitch;
+        src2_ptr += src_pitch2;
       }
 
       result_single = _mm512_add_ps(result_single, result_single_2);
@@ -2461,24 +2461,53 @@ void resize_v_avx512_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, i
   }
 }
 
+
 // memory-optimized version of resize_v_avx512_planar_float
+// Vertical float resizer, the sample types by loader / storer classes (as in convert_float16_avx512b.cpp):
+// 32 bit float, or 16 bit float widened in registers and rounded once at the store (round to nearest even, the
+// same as ConvertBits(16.0) of the 32 bit float result). The arithmetic is the same for every pair.
+namespace {
+struct VLoadFloat16x {
+  typedef float pixel_t;
+  static AVS_FORCEINLINE __m512 load(const float* p) { return _mm512_load_ps(p); } // source rows aligned
+};
+struct VLoadHalf16x {
+  typedef uint16_t pixel_t;
+  static AVS_FORCEINLINE __m512 load(const uint16_t* p) {
+    return _mm512_cvtph_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)));
+  }
+};
+struct VStoreFloat16x {
+  typedef float pixel_t;
+  static AVS_FORCEINLINE void store(float* p, __m512 v) { _mm512_stream_ps(p, v); }
+};
+struct VStoreHalf16x {
+  typedef uint16_t pixel_t;
+  static AVS_FORCEINLINE void store(uint16_t* p, __m512 v) {
+    _mm256_stream_si256(reinterpret_cast<__m256i*>(p), _mm512_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT));
+  }
+};
+} // namespace
+
+
+template<typename Loader, typename Storer>
 #if defined(__clang__)
 __attribute__((__target__("avx512f,avx512cd,avx512bw,avx512dq,avx512vl,avx512vnni,avx512vbmi,avx512vbmi2,avx512bitalg,avx512vpopcntdq")))
 #endif
-void resize_v_avx512_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2)
+static void resize_v_avx512_planar_float_w_sr_t(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int MinY, int MaxY)
 {
-  AVS_UNUSED(bits_per_pixel);
-  AVS_UNUSED(range);
-  AVS_UNUSED(mode_YUY2);
+  typedef typename Loader::pixel_t src_t;
+  typedef typename Storer::pixel_t dst_t;
+
 
   const int filter_size = program->filter_size;
   const float* __restrict current_coeff = (const float* __restrict)program->pixel_coefficient_float + filter_size*MinY;
 
-  const float* src = (const float*)src8;
-  float* __restrict dst = (float*)dst8;
+  const src_t* src = (const src_t*)src8;
+  dst_t* __restrict dst = (dst_t*)dst8;
 
-  const int dst_stride_float = dst_pitch / sizeof(float);
-  const int src_stride_float = src_pitch / sizeof(float);
+  const int dst_stride_float = dst_pitch / sizeof(dst_t);
+  const int src_stride_float = src_pitch / sizeof(src_t);
 
   const int kernel_size = program->filter_size_real;
   // Pre-calculate Mod2 size for the remainder loop
@@ -2487,8 +2516,7 @@ void resize_v_avx512_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pit
 
   for (int y = MinY; y < MaxY; y++)
   {
-    int offset = program->pixel_offset[y];
-    const float* src_row_start = src + pitch_table[offset];
+    const src_t* src_row_start = src + program->pixel_offset[y]*src_stride_float;
 
     int x = 0;
 
@@ -2509,21 +2537,21 @@ void resize_v_avx512_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pit
       __m512 result_7 = _mm512_setzero_ps();
       __m512 result_8 = _mm512_setzero_ps();
 
-      const float* __restrict src2_ptr = src_row_start + x;
+      const src_t* __restrict src2_ptr = src_row_start + x;
 
       for (int i = 0; i < kernel_size; i++)
 	  {
         __m512 coeff = _mm512_set1_ps(current_coeff[i]);
 
         // Loading 512 bytes contiguous memory (8 cache lines)
-        __m512 src_1 = _mm512_load_ps(src2_ptr);       // 0..15
-        __m512 src_2 = _mm512_load_ps(src2_ptr + 16);  // 16..31 (offset in floats)
-        __m512 src_3 = _mm512_load_ps(src2_ptr + 32);
-        __m512 src_4 = _mm512_load_ps(src2_ptr + 48);
-        __m512 src_5 = _mm512_load_ps(src2_ptr + 64);
-        __m512 src_6 = _mm512_load_ps(src2_ptr + 80);
-        __m512 src_7 = _mm512_load_ps(src2_ptr + 96);
-        __m512 src_8 = _mm512_load_ps(src2_ptr + 112);
+        __m512 src_1 = Loader::load(src2_ptr);       // 0..15
+        __m512 src_2 = Loader::load(src2_ptr + 16);  // 16..31 (offset in floats)
+        __m512 src_3 = Loader::load(src2_ptr + 32);
+        __m512 src_4 = Loader::load(src2_ptr + 48);
+        __m512 src_5 = Loader::load(src2_ptr + 64);
+        __m512 src_6 = Loader::load(src2_ptr + 80);
+        __m512 src_7 = Loader::load(src2_ptr + 96);
+        __m512 src_8 = Loader::load(src2_ptr + 112);
 
         result_1 = _mm512_fmadd_ps(src_1, coeff, result_1);
         result_2 = _mm512_fmadd_ps(src_2, coeff, result_2);
@@ -2537,14 +2565,14 @@ void resize_v_avx512_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pit
         src2_ptr += src_stride_float;
       }
 
-      _mm512_stream_ps(dst + x, result_1);
-      _mm512_stream_ps(dst + x + 16, result_2);
-      _mm512_stream_ps(dst + x + 32, result_3);
-      _mm512_stream_ps(dst + x + 48, result_4);
-      _mm512_stream_ps(dst + x + 64, result_5);
-      _mm512_stream_ps(dst + x + 80, result_6);
-      _mm512_stream_ps(dst + x + 96, result_7);
-      _mm512_stream_ps(dst + x + 112, result_8);
+      Storer::store(dst + x, result_1);
+      Storer::store(dst + x + 16, result_2);
+      Storer::store(dst + x + 32, result_3);
+      Storer::store(dst + x + 48, result_4);
+      Storer::store(dst + x + 64, result_5);
+      Storer::store(dst + x + 80, result_6);
+      Storer::store(dst + x + 96, result_7);
+      Storer::store(dst + x + 112, result_8);
     }
 
     // -----------------------------------------------------------------------
@@ -2558,16 +2586,15 @@ void resize_v_avx512_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pit
       __m512 result_3 = _mm512_setzero_ps();
       __m512 result_4 = _mm512_setzero_ps();
 
-      const float* __restrict src2_ptr = src_row_start + x;
+      const src_t* __restrict src2_ptr = src_row_start + x;
 
-      for (int i = 0; i < kernel_size; i++)
-	  {
+      for (int i = 0; i < kernel_size; i++) {
         __m512 coeff = _mm512_set1_ps(current_coeff[i]);
 
-        __m512 src_1 = _mm512_load_ps(src2_ptr);
-        __m512 src_2 = _mm512_load_ps(src2_ptr + 16);
-        __m512 src_3 = _mm512_load_ps(src2_ptr + 32);
-        __m512 src_4 = _mm512_load_ps(src2_ptr + 48);
+        __m512 src_1 = Loader::load(src2_ptr);
+        __m512 src_2 = Loader::load(src2_ptr + 16);
+        __m512 src_3 = Loader::load(src2_ptr + 32);
+        __m512 src_4 = Loader::load(src2_ptr + 48);
 
         result_1 = _mm512_fmadd_ps(src_1, coeff, result_1);
         result_2 = _mm512_fmadd_ps(src_2, coeff, result_2);
@@ -2577,10 +2604,10 @@ void resize_v_avx512_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pit
         src2_ptr += src_stride_float;
       }
 
-      _mm512_stream_ps(dst + x, result_1);
-      _mm512_stream_ps(dst + x + 16, result_2);
-      _mm512_stream_ps(dst + x + 32, result_3);
-      _mm512_stream_ps(dst + x + 48, result_4);
+      Storer::store(dst + x, result_1);
+      Storer::store(dst + x + 16, result_2);
+      Storer::store(dst + x + 32, result_3);
+      Storer::store(dst + x + 48, result_4);
     }
 
     // -----------------------------------------------------------------------
@@ -2592,14 +2619,13 @@ void resize_v_avx512_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pit
       __m512 result_1 = _mm512_setzero_ps();
       __m512 result_2 = _mm512_setzero_ps();
 
-      const float* __restrict src2_ptr = src_row_start + x;
+      const src_t* __restrict src2_ptr = src_row_start + x;
 
-      for (int i = 0; i < kernel_size; i++)
-	  {
+      for (int i = 0; i < kernel_size; i++) {
         __m512 coeff = _mm512_set1_ps(current_coeff[i]);
 
-        __m512 src_1 = _mm512_load_ps(src2_ptr);
-        __m512 src_2 = _mm512_load_ps(src2_ptr + 16);
+        __m512 src_1 = Loader::load(src2_ptr);
+        __m512 src_2 = Loader::load(src2_ptr + 16);
 
         result_1 = _mm512_fmadd_ps(src_1, coeff, result_1);
         result_2 = _mm512_fmadd_ps(src_2, coeff, result_2);
@@ -2607,8 +2633,8 @@ void resize_v_avx512_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pit
         src2_ptr += src_stride_float;
       }
 
-      _mm512_stream_ps(dst + x, result_1);
-      _mm512_stream_ps(dst + x + 16, result_2);
+      Storer::store(dst + x, result_1);
+      Storer::store(dst + x + 16, result_2);
     }
 
     // -----------------------------------------------------------------------
@@ -2623,17 +2649,16 @@ void resize_v_avx512_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pit
       __m512 result_single = _mm512_setzero_ps();
       __m512 result_single_2 = _mm512_setzero_ps();
 
-      const float* __restrict src2_ptr = src_row_start + x;
+      const src_t* __restrict src2_ptr = src_row_start + x;
       int i = 0;
 
       // Process pairs of rows
-      for (; i < kernel_size_mod2; i += 2)
-	  {
+      for (; i < kernel_size_mod2; i += 2) {
         __m512 coeff_even = _mm512_set1_ps(current_coeff[i]);
         __m512 coeff_odd = _mm512_set1_ps(current_coeff[i + 1]);
 
-        __m512 src_even = _mm512_load_ps(src2_ptr);
-        __m512 src_odd = _mm512_load_ps(src2_ptr + src_stride_float);
+        __m512 src_even = Loader::load(src2_ptr);
+        __m512 src_odd = Loader::load(src2_ptr + src_stride_float);
 
         result_single = _mm512_fmadd_ps(src_even, coeff_even, result_single);
         result_single_2 = _mm512_fmadd_ps(src_odd, coeff_odd, result_single_2);
@@ -2647,11 +2672,11 @@ void resize_v_avx512_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pit
       if (notMod2)
 	  {
         __m512 coeff = _mm512_set1_ps(current_coeff[i]);
-        __m512 src_val = _mm512_load_ps(src2_ptr);
+        __m512 src_val = Loader::load(src2_ptr);
         result_single = _mm512_fmadd_ps(src_val, coeff, result_single);
       }
 
-      _mm512_stream_ps(dst + x, result_single);
+      Storer::store(dst + x, result_single);
     }
 
     dst += dst_stride_float;
@@ -2659,11 +2684,36 @@ void resize_v_avx512_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pit
   }
 }
 
+
+void resize_v_avx512_planar_float_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2)
+{
+  AVS_UNUSED(bits_per_pixel);
+  AVS_UNUSED(range);
+  AVS_UNUSED(mode_YUY2);
+  resize_v_avx512_planar_float_w_sr_t<VLoadFloat16x, VStoreFloat16x>(dst8, src8, dst_pitch, src_pitch, program, width, MinY, MaxY);
+}
+
+// 16 bit float in and/or out
+template<bool half_in, bool half_out>
+void resize_v_avx512_planar_float16_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2)
+{
+  AVS_UNUSED(bits_per_pixel);
+  AVS_UNUSED(range);
+  AVS_UNUSED(mode_YUY2);
+  resize_v_avx512_planar_float_w_sr_t<std::conditional_t<half_in, VLoadHalf16x, VLoadFloat16x>, std::conditional_t<half_out, VStoreHalf16x, VStoreFloat16x>>(
+    dst8, src8, dst_pitch, src_pitch, program, width,  MinY, MaxY);
+}
+
+template void resize_v_avx512_planar_float16_w_sr<true, true>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2);
+template void resize_v_avx512_planar_float16_w_sr<true, false>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2);
+template void resize_v_avx512_planar_float16_w_sr<false, true>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2);
+
+
 // uint8_t
 #if defined(__clang__)
 __attribute__((__target__("avx512f,avx512cd,avx512bw,avx512dq,avx512vl,avx512vnni,avx512vbmi,avx512vbmi2,avx512bitalg,avx512vpopcntdq")))
 #endif
-void resize_v_avx512_planar_uint8_t_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2)
+void resize_v_avx512_planar_uint8_t_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2)
 {
   AVS_UNUSED(bits_per_pixel);
   
@@ -2687,8 +2737,7 @@ void resize_v_avx512_planar_uint8_t_w_sr(BYTE* dst8, const BYTE* src8, int dst_p
 
   for (int y = MinY; y < MaxY; y++)
   {
-    int offset = program->pixel_offset[y];
-    const BYTE* __restrict src_ptr = src8 + pitch_table[offset];
+    const BYTE* __restrict src_ptr = src8 + program->pixel_offset[y]*src_pitch;
 
     for (int x = 0; x < width_mod128; x += 128)
 	{
@@ -2849,7 +2898,7 @@ template<bool lessthan16bit>
 #if defined(__clang__)
 __attribute__((__target__("avx512f,avx512cd,avx512bw,avx512dq,avx512vl,avx512vnni,avx512vbmi,avx512vbmi2,avx512bitalg,avx512vpopcntdq")))
 #endif
-void resize_v_avx512_planar_uint16_t_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2)
+void resize_v_avx512_planar_uint16_t_w_sr(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2)
 {
   AVS_UNUSED(mode_YUY2);
 
@@ -2882,8 +2931,7 @@ void resize_v_avx512_planar_uint16_t_w_sr(BYTE* dst8, const BYTE* src8, int dst_
 
   for (int y = MinY; y < MaxY; y++)
   {
-    int offset = program->pixel_offset[y];
-    const uint16_t* src_ptr = src + pitch_table[offset];
+    const uint16_t* src_ptr = src + program->pixel_offset[y]*src_pitch;
 
     // 128 byte 32 word
     for (int x = 0; x < width_mod64; x += 64)
@@ -3007,9 +3055,9 @@ void resize_v_avx512_planar_uint16_t_w_sr(BYTE* dst8, const BYTE* src8, int dst_
 }
 
 // avx512 16
-template void resize_v_avx512_planar_uint16_t_w_sr<false>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2);
+template void resize_v_avx512_planar_uint16_t_w_sr<false>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2);
 // avx512 10-14bit
-template void resize_v_avx512_planar_uint16_t_w_sr<true>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range, const bool mode_YUY2);
+template void resize_v_avx512_planar_uint16_t_w_sr<true>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range, const bool mode_YUY2);
 
 //----------------------- generic horizontal avx512 float
 

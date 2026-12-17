@@ -1439,6 +1439,7 @@ int ResamplingFunction::GetDesamplingData(int source_size, double crop_start, do
   program->filter_size_real = max_kernel_size; 
 
   resize_prepare_coeffs(program,env,8);
+  fir_filter_size=program->filter_size;
 
   int posmin,posmax,SizeS;
 

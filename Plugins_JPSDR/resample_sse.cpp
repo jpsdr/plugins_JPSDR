@@ -37,7 +37,17 @@
 #include "./avs/config.h"
 
 #include "./resample.h"
-#include "./resample_sse.h"
+
+// Intrinsics base header + really required extension headers
+#if defined(_MSC_VER)
+#include <intrin.h> // MSVC
+#else 
+#include <x86intrin.h> // GCC/MinGW/Clang/LLVM
+#endif
+#include <tmmintrin.h> // SSSE3
+
+#include "float16.h"
+#include <type_traits>
 
 #define JPSDR_RESTRICT __restrict
 
@@ -99,7 +109,7 @@ static AVS_FORCEINLINE __m128i _MM_MAX_EPU16(__m128i x, __m128i y)
 
 
 #ifdef X86_32
-void resize_v_mmx_planar(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table,const uint8_t range,const bool mode_YUY2)
+void resize_v_mmx_planar(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2)
 {
   const int filter_size = program->filter_size;
   const int kernel_size = program->filter_size_real;
@@ -127,7 +137,7 @@ void resize_v_mmx_planar(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pi
   
   for (int y = MinY; y < MaxY; y++)
   {
-    const BYTE *src_ptr = src8 + pitch_table[program->pixel_offset[y]];
+    const BYTE *src_ptr = src8 + src_pitch*program->pixel_offset[y];
 
     for (int x = 0; x < wMod8; x += 8)
 	{
@@ -259,7 +269,7 @@ void resize_v_mmx_planar(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pi
 }
 #endif
 
-void resize_v_sse2_planar(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range,const bool mode_YUY2)
+void resize_v_sse2_planar(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2)
 {
   const int filter_size = program->filter_size;
   const int kernel_size = program->filter_size_real;
@@ -276,7 +286,6 @@ void resize_v_sse2_planar(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_p
   const __m128i zero = _mm_setzero_si128();
   const __m128i rounder = _mm_set1_epi32(Offset);
 
-
 	const int val_min = (range==1) ? 0 : 16;
 	const int val_max = ((range==1) || (range==4)) ? 255 : (range==2) ? 235 : 240;
 	const int TabMax[4] = {235,240,235,240};
@@ -286,7 +295,7 @@ void resize_v_sse2_planar(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_p
 
   for (int y = MinY; y < MaxY; y++)
   {
-    const BYTE *src_ptr = src8 + pitch_table[program->pixel_offset[y]];
+    const BYTE *src_ptr = src8 + src_pitch*program->pixel_offset[y];
 
     for (int x = 0; x < wMod16; x += 16)		
 	{
@@ -432,7 +441,7 @@ void resize_v_sse2_planar(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_p
 
 // like the AVX2 version, but only 8 pixels at a time
 template<bool lessthan16bit>
-void resize_v_sse2_planar_uint16_t(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table, const uint8_t range,const bool mode_YUY2)
+void resize_v_sse2_planar_uint16_t(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2)
 {
   AVS_UNUSED(mode_YUY2);
 
@@ -444,7 +453,6 @@ void resize_v_sse2_planar_uint16_t(BYTE* dst8, const BYTE* src8, int dst_pitch, 
   const int64_t Offset = 1 << (FPScale16bits - 1); // rounder
   const int wMod8 = (width >> 3) << 3;
   const bool notMod8 = wMod8 < width;
-
 
 	const uint16_t val_min = (range==1) ? 0 : (int)16 << (bits_per_pixel-8);
 	const uint16_t val_max = ((range==1) || (range==4)) ? ((int)1 << bits_per_pixel)-1 : (range==2) ?
@@ -472,7 +480,7 @@ void resize_v_sse2_planar_uint16_t(BYTE* dst8, const BYTE* src8, int dst_pitch, 
 
   for (int y = MinY; y < MaxY; y++)
   {
-    const uint16_t* src_ptr = src + pitch_table[program->pixel_offset[y]];
+    const uint16_t* src_ptr = src + src_pitch*program->pixel_offset[y];
 
     // 16 byte 8 word (half as many as AVX2)
     // no need wmod8, alignment is safe at least 32
@@ -571,11 +579,40 @@ void resize_v_sse2_planar_uint16_t(BYTE* dst8, const BYTE* src8, int dst_pitch, 
 //-------- 32 bit float Vertical
 
 // Process each row with its coefficient
-void resize_v_sse2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table,const uint8_t range,const bool mode_YUY2)
+// Vertical float resizer, the sample types by loader / storer classes: 32 bit float, or 16 bit float (no F16C
+// here: scalar conversion, core/float16.h, the same bits as F16C), rounded once at the store. The arithmetic is
+// the same for every pair, so a 16 bit float result equals ConvertBits(16.0) of the 32 bit float one.
+namespace {
+struct VLoadFloat4 {
+  typedef float pixel_t;
+  static AVS_FORCEINLINE __m128 load(const float* p) { return _mm_loadu_ps(p); }
+};
+struct VLoadHalf4 {
+  typedef uint16_t pixel_t;
+  static AVS_FORCEINLINE __m128 load(const uint16_t* p) {
+    return _mm_setr_ps(half_to_float(p[0]), half_to_float(p[1]), half_to_float(p[2]), half_to_float(p[3]));
+  }
+};
+struct VStoreFloat4 {
+  typedef float pixel_t;
+  static AVS_FORCEINLINE void store(float* p, __m128 v) { _mm_stream_ps(p, v); }
+};
+struct VStoreHalf4 {
+  typedef uint16_t pixel_t;
+  static AVS_FORCEINLINE void store(uint16_t* p, __m128 v) {
+    __declspec(align(16)) float f[4];
+    _mm_store_ps(f, v);
+    for (int i = 0; i < 4; i++) p[i] = float_to_half(f[i]);
+  }
+};
+} // namespace
+
+// Process each row with its coefficient
+template<typename Loader, typename Storer>
+static void resize_v_sse2_planar_float_t(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int MinY, int MaxY)
 {
-  AVS_UNUSED(bits_per_pixel);
-  AVS_UNUSED(range);
-  AVS_UNUSED(mode_YUY2);
+  typedef typename Loader::pixel_t src_t;
+  typedef typename Storer::pixel_t dst_t;
 
   const int filter_size = program->filter_size;
   const float* JPSDR_RESTRICT current_coeff = program->pixel_coefficient_float + filter_size*MinY;
@@ -583,11 +620,11 @@ void resize_v_sse2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int
   const int wMod8 = (width >> 3) << 3;
   const bool notMod8 = wMod8 < width;
 
-  const float* src = (const float*)src8;
-  float* JPSDR_RESTRICT dst = (float*)dst8;
-  dst_pitch = dst_pitch / sizeof(float);
-  src_pitch = src_pitch / sizeof(float);
-  
+  const src_t* src = (const src_t*)src8;
+  dst_t* JPSDR_RESTRICT dst = (dst_t*)dst8;
+  dst_pitch = dst_pitch / sizeof(dst_t);
+  src_pitch = src_pitch / sizeof(src_t);
+
   const int src_pitch2 = src_pitch << 1;
 
   const int kernel_size = program->filter_size_real; // not the aligned
@@ -596,7 +633,7 @@ void resize_v_sse2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int
 
   for (int y = MinY; y < MaxY; y++)
   {
-    const float* src_ptr = src + pitch_table[program->pixel_offset[y]];
+    const src_t* src_ptr = src + src_pitch*program->pixel_offset[y];
 
     // use 8 pixels, like AVX2, by utilizing 2x2 ps registers (speed)
     for (int x = 0; x < wMod8; x += 8)
@@ -606,16 +643,17 @@ void resize_v_sse2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int
       __m128 result_single_even_b = _mm_setzero_ps();
       __m128 result_single_odd_b = _mm_setzero_ps();
 
-      const float* JPSDR_RESTRICT src2_ptr = src_ptr + x; // __restrict here
+      const src_t* JPSDR_RESTRICT src2_ptr = src_ptr + x; // __restrict here
 
       // Process pairs of rows for better efficiency (2 coeffs/cycle)
-      for (int i = 0; i < kernel_size_mod2; i += 2)
+      int i = 0;
+      for (; i < kernel_size_mod2; i += 2)
 	  {
         __m128 coeff_even = _mm_set1_ps(current_coeff[i]);
         __m128 coeff_odd = _mm_set1_ps(current_coeff[i + 1]);
 
-        __m128 src_even = _mm_loadu_ps(src2_ptr);
-        __m128 src_odd = _mm_loadu_ps(src2_ptr + src_pitch);
+        __m128 src_even = Loader::load(src2_ptr);
+        __m128 src_odd = Loader::load(src2_ptr + src_pitch);
 
         __m128 mul_even = _mm_mul_ps(src_even, coeff_even);
         __m128 mul_odd = _mm_mul_ps(src_odd, coeff_odd);
@@ -623,8 +661,8 @@ void resize_v_sse2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int
         result_single_even = _mm_add_ps(result_single_even, mul_even);
         result_single_odd = _mm_add_ps(result_single_odd, mul_odd);
 
-        __m128 src_even_b = _mm_loadu_ps(src2_ptr + 4);
-        __m128 src_odd_b = _mm_loadu_ps(src2_ptr + 4 + src_pitch);
+        __m128 src_even_b = Loader::load(src2_ptr + 4);
+        __m128 src_odd_b = Loader::load(src2_ptr + 4 + src_pitch);
 
         __m128 mul_even_b = _mm_mul_ps(src_even_b, coeff_even);
         __m128 mul_odd_b = _mm_mul_ps(src_odd_b, coeff_odd);
@@ -639,41 +677,67 @@ void resize_v_sse2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int
       result_single_even_b = _mm_add_ps(result_single_even_b, result_single_odd_b);
 
       // Process the last odd row if needed  
-      if (notMod2)
-	  {
-        __m128 coeff = _mm_set1_ps(current_coeff[kernel_size_mod2]);
-        __m128 src_val = _mm_loadu_ps(src2_ptr);
-        __m128 src_val_b = _mm_loadu_ps(src2_ptr + 4);
+      if (notMod2) {
+        __m128 coeff = _mm_set1_ps(current_coeff[i]);
+        __m128 src_val = Loader::load(src2_ptr);
+        __m128 src_val_b = Loader::load(src2_ptr + 4);
 
         result_single_even = _mm_add_ps(result_single_even, _mm_mul_ps(src_val, coeff));
         result_single_even_b = _mm_add_ps(result_single_even_b, _mm_mul_ps(src_val_b, coeff));
       }
 
       // Store result  
-      _mm_stream_ps(dst + x, result_single_even);
-      _mm_stream_ps(dst + x + 4, result_single_even_b);
+      Storer::store(dst + x, result_single_even);
+      Storer::store(dst + x + 4, result_single_even_b);
     }
-	
+
 	if (notMod8)
 	{
-	  // Leftover, Slow C
-      for (int x = wMod8; x < width; x++)
-	  {
-        const float* JPSDR_RESTRICT src2_ptr = src_ptr + x;
-        float result = 0;
+		// Leftover, Slow C
+		for (int x = wMod8; x < width; x++)
+		{
+			const src_t* JPSDR_RESTRICT src2_ptr = src_ptr + x;
+			float result=0.0f;
 
-        for (int i = 0; i < filter_size; i++)
-	    {
-          result += (*src2_ptr) * current_coeff[i];
-          src2_ptr += src_pitch;
-        }
-        dst[x] = result;
-      }
+			for (int i=0; i<kernel_size; i++)
+			{
+				result += load_scalar(src2_ptr)*current_coeff[i];
+				src2_ptr += src_pitch;
+			}
+
+			store_scalar(dst+x,result);
+		}
 	}
 
     dst += dst_pitch;
     current_coeff += filter_size;
   }
+}
+
+
+void resize_v_sse2_planar_float(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2)
+{
+  AVS_UNUSED(bits_per_pixel);
+  AVS_UNUSED(range);
+  AVS_UNUSED(mode_YUY2);
+  resize_v_sse2_planar_float_t<VLoadFloat4, VStoreFloat4>(dst8,src8,dst_pitch,src_pitch,program,width,MinY,MaxY);
+}
+
+
+// 16 bit float in and/or out
+template<bool half_in, bool half_out>
+void resize_v_sse2_planar_float16(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2)
+{
+  AVS_UNUSED(bits_per_pixel);
+  AVS_UNUSED(range);
+  AVS_UNUSED(mode_YUY2);
+
+	typedef typename std::conditional<half_in,
+		VLoadHalf4, VLoadFloat4>::type Loader;
+	typedef typename std::conditional<half_out,
+		VStoreHalf4, VStoreFloat4>::type Storer;
+
+  resize_v_sse2_planar_float_t<Loader, Storer>(dst8,src8,dst_pitch,src_pitch,program,width,MinY,MaxY);
 }
 
 
@@ -1345,8 +1409,12 @@ void resize_h_planar_float_sse_transpose_vstripe_ks4(BYTE* dst8, const BYTE* src
 }
 
 
-template void resize_v_sse2_planar_uint16_t<false>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table,const uint8_t range,const bool mode_YUY2);
-template void resize_v_sse2_planar_uint16_t<true>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const int* pitch_table,const uint8_t range,const bool mode_YUY2);
+template void resize_v_sse2_planar_uint16_t<false>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2);
+template void resize_v_sse2_planar_uint16_t<true>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2);
+
+template void resize_v_sse2_planar_float16<true, true>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2);
+template void resize_v_sse2_planar_float16<true, false>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2);
+template void resize_v_sse2_planar_float16<false, true>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int bits_per_pixel, int MinY, int MaxY, const uint8_t range,const bool mode_YUY2);
 
 template void resizer_h_ssse3_generic_uint8_16<uint8_t, true>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int height, int bits_per_pixel,const uint8_t range,const bool mode_YUY2);
 template void resizer_h_ssse3_generic_uint8_16<uint16_t, false>(BYTE* dst8, const BYTE* src8, int dst_pitch, int src_pitch, ResamplingProgram* program, int width, int height, int bits_per_pixel,const uint8_t range,const bool mode_YUY2);
