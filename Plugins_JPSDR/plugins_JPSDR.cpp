@@ -38,7 +38,7 @@ bool aWarpSharp_Enable_SSE2,aWarpSharp_Enable_SSE41,aWarpSharp_Enable_AVX,aWarpS
 const AVS_Linkage *AVS_linkage = nullptr;
 
 
-#define PLUGINS_JPSDR_VERSION "Plugins JPSDR 4.5.1"
+#define PLUGINS_JPSDR_VERSION "Plugins JPSDR 4.6.0"
 
 
 /*

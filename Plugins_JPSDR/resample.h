@@ -42,7 +42,7 @@
 #include "./ThreadPoolInterface.h"
 #include "./convert_float16.h"
 
-#define RESAMPLE_MT_VERSION "ResampleMT 2.12.3 JPSDR"
+#define RESAMPLE_MT_VERSION "ResampleMT 2.13.0 JPSDR"
 
 
 #ifndef __CHROMALOCATION__
