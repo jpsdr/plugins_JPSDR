@@ -1,5 +1,5 @@
 /*
-**                    nnedi3 v0.9.4.70 for Avs+/Avisynth 2.6.x
+**                    nnedi3 v0.9.4.71 for Avs+/Avisynth 2.6.x
 **
 **   Copyright (C) 2010-2011 Kevin Stone
 **
@@ -191,6 +191,9 @@ nnedi3::nnedi3(PClip _child,int _field,bool _dh,bool _Y,bool _U,bool _V,bool _A,
 	GenericVideoFilter(_child),field(_field),dh(_dh),Y(_Y),U(_U),V(_V),A(_A),nsize(_nsize),nns(_nns),qual(_qual),
 	etype(_etype),pscrn(_pscrn),threads(_threads),opt(_opt),fapprox(_fapprox),sleep(_sleep),avsp(_avsp)
 {
+	if (vi.IsFloat16())
+		env->ThrowError("nnedi3: FLOAT16 is not supported.");	
+
 	if ((field<-2) || (field>3))
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
