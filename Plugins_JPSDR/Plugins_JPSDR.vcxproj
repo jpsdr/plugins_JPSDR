@@ -350,6 +350,7 @@
   <ItemGroup>
     <ClCompile Include="AutoYUY2.cpp" />
     <ClCompile Include="aWarpSharp.cpp" />
+    <ClCompile Include="aWarpSharp_AVX2.cpp" />
     <ClCompile Include="convert_float16.cpp" />
     <ClCompile Include="convert_float16_avx2.cpp" />
     <ClCompile Include="convert_float16_avx512b.cpp" />
@@ -376,6 +377,7 @@
     <ClInclude Include="AutoYUY2.h" />
     <ClInclude Include="avisynth.h" />
     <ClInclude Include="aWarpSharp.h" />
+    <ClInclude Include="aWarpSharp_AVX2.h" />
     <ClInclude Include="convert_float16.h" />
     <ClInclude Include="convert_float16_avx2.h" />
     <ClInclude Include="convert_float16_avx512.h" />

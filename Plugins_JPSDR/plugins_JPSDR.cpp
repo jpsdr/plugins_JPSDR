@@ -1,3 +1,29 @@
+/*
+ *  Plugins JPSDR
+ *	
+ *	Pack all my plugins, one package to rule them all.
+ *	
+ *  Plugins JPSDR is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2, or (at your option)
+ *  any later version.
+ *   
+ *  Plugins JPSDR is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ *  GNU General Public License for more details.
+ *   
+ *  You should have received a copy of the GNU General Public License
+ *  along with GNU Make; see the file COPYING.  If not, write to
+ *  the Free Software Foundation, 675 Mass Ave, Cambridge, MA 02139, USA. 
+ *
+ */
+
+// VS 2013
+#if _MSC_VER >= 1800
+#define AVX2_BUILD_POSSIBLE
+#endif
+
 #include "./resample.h"
 #include "./AutoYUY2.h"
 #include "./nnedi3.h"
@@ -7,7 +33,7 @@
 
 ThreadPoolInterface *poolInterface;
 
-bool aWarpSharp_Enable_SSE2,aWarpSharp_Enable_SSE41,aWarpSharp_Enable_AVX;
+bool aWarpSharp_Enable_SSE2,aWarpSharp_Enable_SSE41,aWarpSharp_Enable_AVX,aWarpSharp_Enable_AVX2;
 
 const AVS_Linkage *AVS_linkage = nullptr;
 
@@ -1063,7 +1089,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 
 	  thresh=args[1].AsInt(0x80);
 	  blurt=args[3].AsInt(0);
-	  args[2].Defined() ? blur=args[2].AsInt(-1) : blur=((blurt==0) ? 2:3);
+	  args[2].Defined() ? blur=args[2].AsInt(-1) : blur=((blurt==0) ? 2:((blurt==1) ? 3:((blurt==4) ? 2:6)));
 	  depth=args[4].AsInt(16);
 	  args[6].Defined() ? depthC=args[6].AsInt(128) : depthC=(vi.Is444() ? depth:(depth>>1));
 	  args[8].Defined() ? blurV=args[8].AsInt(-1) : blurV=blur;
@@ -1074,7 +1100,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  args[13].Defined() ? threshC=args[13].AsInt(-1) : threshC=thresh;
 
     return new aWarpSharp(args[0].AsClip(),thresh,blur,blurt,depth,args[5].AsInt(4),depthC,is_cplace_mpeg2(args,7),
-		blurV,depthV,depthVC,blurC,blurVC,threshC,false,0,false,2,threads_number,sleep,negativePrefetch,avsp,env);
+		blurV,depthV,depthVC,blurC,blurVC,threshC,false,0,false,args[21].AsInt(0),args[22].AsInt(0),threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 1 :
@@ -1088,8 +1114,6 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 
     if (original)
 	{
-      if ((!vi.IsYV12()) || (vi.ComponentSize()!=1))
-        env->ThrowError("aWarpSharp(original=true): 8-bit YV12 input is required");
       if ((args[5].AsInt(2)<0) || (args[5].AsInt(2)>2))
         env->ThrowError("aWarpSharp(original=true): bm must be 0..2");
       if (!((original_d>=0.0) && (original_d<=64.0)))
@@ -1104,6 +1128,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 
     const int original_depth = (original) ? int(original_d*args[2].AsInt(2)*128.0) : 0;
 	blurt = (args[5].AsInt(2)!=2)?1:0;
+	const int bm = args[5].AsInt(2);
     const int blurlevel = args[2].AsInt(2);
     const unsigned int cm = args[4].AsInt(1);
     static const char map[4] = {1,4,3,2};
@@ -1176,21 +1201,40 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  }
 
 	  thresh=int(args[3].AsFloat(0.5)*256.0);
-	  if (original) thresh &= 255; // beta 1 passes the threshold as a byte
-	  blur=(original) ? blurlevel : ((blurt==1)?(blurlevel*3):blurlevel);
-	  depth=int(args[1].AsFloat(16.0)*blurlevel*0.5);
-	  if (original) depth=min(depth,127); // full precision is in original_depth
-	  depthC=vi.Is444() ? depth:(depth>>1);
-	  blurV=blur;
-	  depthV=depth;
-	  depthVC=depthC;
-	  blurC=(blur+1)>>1;
-	  blurVC=blurC;
-	  threshC=thresh;
+	  if (original)
+	  {
+		  // The original goes through the aWarpSharp2 path: MarcFD mask, blurs (bm 0,1,2 -> type 2,3,4) and warp.
+		  static const int bm_type[3]={2,3,4};
+		  const int k=(bm==2) ? 1 : 3;
+
+		  thresh &= 255;
+		  blurt=bm_type[bm];
+		  blur=blurlevel*k;
+		  blurV=blur;
+		  blurC=(blurlevel/2)*k;
+		  blurVC=blurC;
+		  depth=(original_depth>0) ? 1 : 0; // real depths are computed from original_depth in the constructor
+		  depthC=depth;
+		  depthV=depth;
+		  depthVC=depth;
+		  threshC=thresh;
+	  }
+	  else
+	  {
+		  blur=(blurt==1)?(blurlevel*3):blurlevel;
+		  depth=int(args[1].AsFloat(16.0)*blurlevel*0.5);
+		  depthC=vi.Is444() ? depth:(depth>>1);
+		  blurV=blur;
+		  depthV=depth;
+		  depthVC=depthC;
+		  blurC=(blur+1)>>1;
+		  blurVC=blurC;
+		  threshC=thresh;
+	  }
 
     return new aWarpSharp(args[0].AsClip(),thresh,blur,blurt,depth,(original && (cm==0)) ? 2 : ((cm<4)?map[cm]:-1),depthC,false,
-		blurV,depthV,depthVC,blurC,blurVC,threshC,original,original_depth,args[6].AsBool(false),args[5].AsInt(2),
-		threads_number,sleep,negativePrefetch,avsp,env);
+		blurV,depthV,depthVC,blurC,blurVC,threshC,original,original_depth,args[6].AsBool(false),
+		(original) ? 1 : 0,(original) ? 1 : 0,threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 2 :
@@ -1267,7 +1311,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  thresh=args[1].AsInt(0x80);
 	  args[3].Defined() ? threshC=args[3].AsInt(-1) : threshC=thresh;
 
-	return new aSobel(args[0].AsClip(),thresh,args[2].AsInt(1),threshC,threads_number,sleep,negativePrefetch,avsp,env);
+	return new aSobel(args[0].AsClip(),thresh,args[2].AsInt(1),threshC,args[11].AsInt(0),threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 3 :
@@ -1342,7 +1386,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  }
 
 	  blurt=args[2].AsInt(1);
-	  args[1].Defined() ? blur=args[1].AsInt(-1) : blur=((blurt==0) ? 2:3);
+	  args[1].Defined() ? blur=args[1].AsInt(-1) : blur=((blurt==0) ? 2:((blurt==1) ? 3:((blurt==4) ? 2:6)));
 	  args[4].Defined() ? blurV=args[4].AsInt(-1) : blurV=blur;
 	  args[5].Defined() ? blurC=args[5].AsInt(-1) : blurC=(blur+1)>>1;
 	  args[6].Defined() ? blurVC=args[6].AsInt(-1) : blurVC=blurC;
@@ -1427,7 +1471,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  args[7].Defined() ? depthVC=args[7].AsInt(128) : depthVC=depthC;
 
     return new aWarp(args[0].AsClip(),args[1].AsClip(),depth,args[3].AsInt(4),depthC,is_cplace_mpeg2(args,5),
-		depthV,depthVC,threads_number,sleep,negativePrefetch,avsp,env);
+		depthV,depthVC,args[15].AsInt(0),threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 5 :
@@ -1525,7 +1569,6 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 // 3 - process
 // 4 - guide by luma - warp only
 // remap from MarcFD's aWarpSharp: thresh=_thresh*256, blur=_blurlevel, type= (bm=0)->1, (bm=2)->0, depth=_depth*_blurlevel/2, chroma= 0->2, 1->4, 2->3
-
 
 /*
 ==================================================
@@ -4605,6 +4648,10 @@ extern "C" __declspec(dllexport) const char* __stdcall AvisynthPluginInit3(IScri
 	aWarpSharp_Enable_SSE2=(env->GetCPUFlags() & CPUF_SSE2)!=0;
 	aWarpSharp_Enable_SSE41=(env->GetCPUFlags() & CPUF_SSE4_1)!=0;
 	aWarpSharp_Enable_AVX=(env->GetCPUFlags() & CPUF_AVX)!=0;
+	aWarpSharp_Enable_AVX2=false;
+#ifdef AVX2_BUILD_POSSIBLE
+	aWarpSharp_Enable_AVX2=((env->GetCPUFlags() & CPUF_AVX2)!=0);
+#endif
 
 	SetCPUMatrixClass((env->GetCPUFlags() & CPUF_SSE2)!=0,(env->GetCPUFlags() & CPUF_AVX)!=0,
 		(env->GetCPUFlags() & CPUF_AVX2)!=0,((env->GetCPUFlags() & CPUF_AVX512F)!=0) && ((env->GetCPUFlags() & CPUF_AVX512DQ)!=0));
@@ -4683,18 +4730,18 @@ extern "C" __declspec(dllexport) const char* __stdcall AvisynthPluginInit3(IScri
 		"[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[range]i[accuracy]i[order]i[ThreadLevel]i",FilteredResizeMT::Create_DeUserDefined2Resize, 0);
 
 	// AWARPSHARP
-  env->AddFunction("aWarpSharp2", "c[thresh]i[blur]i[type]i[depth]i[chroma]i[depthC]i[cplace]s[blurV]i[depthV]i[depthVC]i" \
-	  "[blurC]i[blurVC]i[threshC]i[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)0);
-  env->AddFunction("aWarpSharp", "c[depth]f[blurlevel]i[thresh]f[cm]i[bm]i[show]b[original]b" \
-	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)1);
-  env->AddFunction("aSobel", "c[thresh]i[chroma]i[threshC]i" \
-	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)2);
-  env->AddFunction("aBlur", "c[blur]i[type]i[chroma]i[blurV]i[blurC]i[blurVC]i" \
-	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)3);
-  env->AddFunction("aWarp", "cc[depth]i[chroma]i[depthC]i[cplace]s[depthV]i[depthVC]i" \
-	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)4);
-  env->AddFunction("aWarp4", "cc[depth]i[chroma]i[depthC]i[cplace]s[depthV]i[depthVC]i" \
-	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)5);
+	env->AddFunction("aWarpSharp2", "c[thresh]i[blur]i[type]i[depth]i[chroma]i[depthC]i[cplace]s[blurV]i[depthV]i[depthVC]i" \
+		"[blurC]i[blurVC]i[threshC]i[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i[mask]i[wmode]i", Create_aWarpSharp, (void*)0);
+	env->AddFunction("aWarpSharp", "c[depth]f[blurlevel]i[thresh]f[cm]i[bm]i[show]b[original]b" \
+		"[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)1);
+	env->AddFunction("aSobel", "c[thresh]i[chroma]i[threshC]i" \
+		"[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i[mask]i", Create_aWarpSharp, (void*)2);
+	env->AddFunction("aBlur", "c[blur]i[type]i[chroma]i[blurV]i[blurC]i[blurVC]i" \
+		"[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)3);
+	env->AddFunction("aWarp", "cc[depth]i[chroma]i[depthC]i[cplace]s[depthV]i[depthVC]i" \
+		"[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i[wmode]i", Create_aWarpSharp, (void*)4);
+	env->AddFunction("aWarp4", "cc[depth]i[chroma]i[depthC]i[cplace]s[depthV]i[depthVC]i" \
+		"[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)5);
 
   // HDRTOOLS
 
