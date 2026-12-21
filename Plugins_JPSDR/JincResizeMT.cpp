@@ -1381,6 +1381,9 @@ JincResizeMT::JincResizeMT(PClip _child, int target_width, int target_height, do
 	bUseLUTkernel(_bUseLUTkernel),kernel_type(_sp_kernel_type), k10(_k10), k20(_k20), k11(_k11), k21(_k21),
 	support(_support), bUseFP16coeff(false)
 {
+	if (vi.IsFloat16())
+		env->ThrowError("JincResizeMT: FLOAT16 is not supported.");	
+
 	UserId = 0;
 
 	Jinc_MT = StaticThreadpool;
